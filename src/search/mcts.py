@@ -70,6 +70,14 @@ SCALE = {
     "fiber_g": 12.5,
 }
 
+# 结果 CSV 的列顺序：mcts.py 与 ga.py 共用，保证两份结果可按列并排比较
+CSV_COLUMNS = (
+    "run_id", "generated_at", "provider", "model", "is_placeholder", "day",
+    "n_dishes", "kcal", "protein_g", "sodium_mg", "calcium_mg", "iron_mg", "fiber_g",
+    "cost_yuan", "hard_passed", "hard_violations", "hard_unknown", "fiber_gap",
+    "fiber_passed", "dishes", "note",
+)
+
 
 @dataclass(frozen=True)
 class Dish:
@@ -402,13 +410,7 @@ def write_results(rows: list[dict], simulations: int, c: float, seed: int, max_u
                 "is_placeholder": 0,
             }
         )
-    columns = [
-        "run_id", "generated_at", "provider", "model", "is_placeholder", "day",
-        "n_dishes", "kcal", "protein_g", "sodium_mg", "calcium_mg", "iron_mg", "fiber_g",
-        "cost_yuan", "hard_passed", "hard_violations", "hard_unknown", "fiber_gap",
-        "fiber_passed", "dishes", "note",
-    ]
-    frame = pd.DataFrame(rows)[columns]
+    frame = pd.DataFrame(rows)[list(CSV_COLUMNS)]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(out_path, index=False, encoding="utf-8-sig")
     print(f"\n结果已写入 {out_path}（{len(frame)} 行，sims={simulations}, c={c}, seed={seed}, "
