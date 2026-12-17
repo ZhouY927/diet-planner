@@ -176,3 +176,144 @@
 - 不建模烹饪损失（维生素 C、B 族加热损失 20%–50% 未计入）。
 - 不把 `is_proxy` 食材的偏差写成区间，仅保留 `is_proxy` 标记供讨论与敏感性分析。
 - 不修改任何冻结 CSV；口径差异一律在图谱层折算。
+
+## 8. 规则层与多跳推理（第二版）
+
+第二版在 §3 的实体之上叠加**规则层**，把「人群/健康状况 → 受限或需加强的营养素 →
+适用/排除的食材与菜品」显式建成图上的节点与边：
+
+- 规则表（纯数据，便于论文附录逐行列表）：[`src/kg/rules.py`](../src/kg/rules.py)
+- 建图、多跳遍历、打分与证据生成：[`src/kg/reasoning.py`](../src/kg/reasoning.py)
+
+### 8.1 新增实体
+
+| 实体 | ID 规则 | 关键属性 |
+|---|---|---|
+| 饮食规则 DietRule | `RULE_<大写>`（如 `RULE_HBP_SODIUM`） | `kind`、`name_zh`、`field`、`op`、`threshold`、`scope`、`unit`、`tags`、`weight`、`basis` |
+| 食材标签 IngredientTag | `TAG_<大写>`（如 `TAG_NUT`） | `name_zh`、`description`、`usage` |
+| 食材类别 IngredientCategory | `CAT_<类别>`（如 `CAT_蔬菜`） | `name_zh` |
+| 派生指标 Indicator | `IND_<字段>`（如 `IND_fat_energy_ratio_pct`） | `name_zh`、`unit`、`note` |
+
+`kind` 四种取值：`nutrient_cap`（营养素上限，超出即硬性排除）、`nutrient_boost`
+（需加强，只参与打分）、`tag_exclusion`（标签命中即硬性排除）、`tag_penalty`
+（标签命中只扣分，用于数据缺字段时的替代判据）。
+
+### 8.2 新增关系
+
+| 头实体 | 关系 | 尾实体 | 边属性 |
+|---|---|---|---|
+| 人群 | `EXTENDS` | 人群 | —（纯素 ⊂ 素食） |
+| 人群 | `HAS_RULE` | 饮食规则 | — |
+| 饮食规则 | `RESTRICTS` | 营养素 / 派生指标 | `op`、`threshold`、`scope`、`unit` |
+| 饮食规则 | `EXCLUDES` / `PENALIZES` | 食材标签 | `weight` |
+| 食材 | `TAGGED_AS` | 食材标签 | `declared_by` |
+| 食材 | `BELONGS_TO` | 食材类别 | — |
+
+一次推荐的多跳路径（示例）：
+
+```
+POP_HYPERTENSION --HAS_RULE--> RULE_HBP_SODIUM --RESTRICTS--> NUT_sodium_mg
+                                     └-- 反向：R29 麻婆豆腐 --USES--> I065 豆瓣酱 --CONTAINS--> NUT_sodium_mg
+POP_VEGETARIAN --HAS_RULE--> RULE_VEG_MEAT_FISH --EXCLUDES--> TAG_MEAT
+                                     └-- R29 麻婆豆腐 --USES--> I014 猪里脊 --TAGGED_AS--> TAG_MEAT
+```
+
+### 8.3 人群表
+
+| 人群 ID | 名称 | 触发字段（画像） |
+|---|---|---|
+| `POP_BASE_DIET` | 一般平衡膳食（DRI 基准人群） | 所有画像共享 |
+| `POP_HYPERTENSION` | 高血压（DASH 型低钠高钾） | `conditions=("hypertension",)` |
+| `POP_DIABETES` | 糖尿病 / 血糖管理 | `conditions=("diabetes",)` |
+| `POP_PREGNANCY` | 孕期 | `conditions=("pregnancy",)` |
+| `POP_WEIGHT_LOSS` | 减脂 | `conditions=("weight_loss",)` |
+| `POP_VEGETARIAN` | 素食（蛋奶素） | `diet="vegetarian"` |
+| `POP_VEGAN` | 纯素（`EXTENDS POP_VEGETARIAN`） | `diet="vegan"` |
+| `POP_LACTOSE_INTOLERANT` | 乳糖不耐 | `lactose_intolerant=True` |
+| `POP_NUT_ALLERGY` | 坚果 / 籽类过敏 | `allergies=("nut",)` |
+| `POP_SEAFOOD_ALLERGY` | 水产过敏 | `allergies=("seafood",)` |
+| `POP_SOY_ALLERGY` | 大豆过敏 | `allergies=("soy",)` |
+| `POP_GLUTEN_AVOID` | 麸质规避 | `allergies=("gluten",)` |
+| `POP_SESAME_ALLERGY` | 芝麻过敏 | `allergies=("sesame",)` |
+
+### 8.4 规则表
+
+阈值按**日目标**给出（与 `dri_targets.csv` 同口径），单餐阈值 = `threshold × 1/3`
+（`rules.MEAL_SHARE`）；`scope="serving"` 的规则天然按每份判定，不做折算。
+
+| 规则 ID | 人群 | 类型 | 目标 | 依据 |
+|---|---|---|---|---|
+| `RULE_BASE_FIBER` | `POP_BASE_DIET` | boost | 膳食纤维 ≥ 25 g/日 | 膳食指南 25–30 g/d |
+| `RULE_BASE_PROTEIN` | `POP_BASE_DIET` | boost | 蛋白质 ≥ 55 g/日 | RNI 55 g/d |
+| `RULE_HBP_SODIUM` | `POP_HYPERTENSION` | cap | 钠 ≤ 2000 mg/日 | 食盐 < 5 g/d 折合钠 2000 mg |
+| `RULE_HBP_POTASSIUM` | `POP_HYPERTENSION` | boost | 钾 ≥ 2000 mg/日 | PI 2000 mg/d |
+| `RULE_DM_CARB` | `POP_DIABETES` | cap | 碳水 ≤ 225 g/日 | 碳水供能 50%；无 GI 数据，以碳水负荷代替 |
+| `RULE_DM_ADDED_SUGAR` | `POP_DIABETES` | penalty | 含添加糖食材 −0.10 分 | 无添加糖字段，用标签代替 GI 判据 |
+| `RULE_PREG_FOLATE` | `POP_PREGNANCY` | boost | 叶酸 ≥ 400 μg/日 | 孕期 RNI |
+| `RULE_PREG_IRON` | `POP_PREGNANCY` | boost | 铁 ≥ 20 mg/日 | 育龄女性 RNI |
+| `RULE_PREG_CALCIUM` | `POP_PREGNANCY` | boost | 钙 ≥ 800 mg/日 | 成人 RNI |
+| `RULE_WL_FAT_RATIO` | `POP_WEIGHT_LOSS` | cap（每份） | 脂肪供能比 ≤ 30 %E | 脂肪供能 20%–30% |
+| `RULE_VEG_IRON` | `POP_VEGETARIAN` | boost | 铁 ≥ 20 mg/日 | 非血红素铁吸收率低 |
+| `RULE_VEG_CALCIUM` | `POP_VEGETARIAN` | boost | 钙 ≥ 800 mg/日 | 不饮奶者易缺钙 |
+| `RULE_VEGAN_B12` | `POP_VEGAN` | boost | 维生素B12 ≥ 2.4 μg/日 | B12 仅动物性食物含有 |
+| `RULE_VEG_MEAT_FISH` | `POP_VEGETARIAN` | exclusion | `TAG_MEAT`、`TAG_FISH` | 蛋奶素不含畜禽肉与水产 |
+| `RULE_VEGAN_ANIMAL` | `POP_VEGAN` | exclusion | `TAG_EGG`、`TAG_DAIRY`、`TAG_ANIMAL_OTHER` | 纯素不含任何动物来源 |
+| `RULE_LACTOSE_DAIRY` | `POP_LACTOSE_INTOLERANT` | exclusion | `TAG_DAIRY` | 乳糖不耐 |
+| `RULE_NUT_ALLERGY` | `POP_NUT_ALLERGY` | exclusion | `TAG_NUT`、`TAG_SEED` | 花生/坚果/籽类保守合并 |
+| `RULE_SEAFOOD_ALLERGY` | `POP_SEAFOOD_ALLERGY` | exclusion | `TAG_FISH` | 甲壳类与鱼类致敏原 |
+| `RULE_SOY_ALLERGY` | `POP_SOY_ALLERGY` | exclusion | `TAG_SOY` | 大豆球蛋白；含酱油 |
+| `RULE_GLUTEN_AVOID` | `POP_GLUTEN_AVOID` | exclusion | `TAG_GLUTEN` | 小麦麸质 |
+| `RULE_SESAME_ALLERGY` | `POP_SESAME_ALLERGY` | exclusion | `TAG_SESAME` | 芝麻致敏原 |
+
+### 8.5 食材标签表
+
+标签逐食材声明（`rules.INGREDIENT_TAGS`），**不按菜名关键词判断**，因此新增菜品自动继承判定：
+
+| 标签 | 含义 | 覆盖食材 |
+|---|---|---|
+| `TAG_MEAT` | 畜禽肉 | 鸡胸肉、鸡腿肉、鸡翅、猪里脊、五花肉、牛肉（瘦）、猪排骨 |
+| `TAG_FISH` | 水产 | 虾仁、鲈鱼、草鱼 |
+| `TAG_EGG` | 蛋类 | 鸡蛋 |
+| `TAG_DAIRY` | 乳制品 | 牛奶、酸奶 |
+| `TAG_ANIMAL_OTHER` | 其它动物来源 | 蜂蜜 |
+| `TAG_NUT` | 坚果与花生 | 花生米、花生酱、混合坚果 |
+| `TAG_SEED` | 籽类 | 南瓜子仁 |
+| `TAG_SESAME` | 芝麻 | 白芝麻、香油 |
+| `TAG_SOY` | 大豆及其制品 | 北豆腐、南豆腐、豆干、黄豆（干）、生抽、老抽 |
+| `TAG_GLUTEN` | 含麸质谷物 | 面粉、挂面、馒头、吐司面包、全麦面包 |
+| `TAG_ADDED_SUGAR` | 添加糖 | 白砂糖、蜂蜜 |
+| `TAG_HIGH_SODIUM_CONDIMENT` | 高钠调味料（仅解释用） | 食盐、生抽、老抽、豆瓣酱 |
+
+### 8.6 判定与打分
+
+- **硬性排除**三类，任何一类成立即不进入推荐：①`tag_exclusion` 命中（走
+  菜品 → 食材 → 标签/类别 路径）；②`nutrient_cap` 超出单餐阈值；③上限所依赖的营养素
+  覆盖率 < 95%（无法证明达标，按不推荐处理）。
+- **打分**（`[0, 1]`）：`0.45 × 上限余量 + 0.35 × 需加强营养素达成率 + 0.10 × 成本 + 0.10 × 数据可信度 − 扣分项命中`；
+  上限余量取 `1 − 每份值 / 单餐阈值`，达成率取 `min(1, 每份值 / 单餐阈值)`。
+- **覆盖不足**的加强类营养素养项按中性分 0.5 计（既不当 0 也不当满分），与
+  §4 "缺失按无数据处理" 一致。
+- 候选排序按 `(−得分, 菜名)` 稳定排序，同一画像重复调用结果完全一致。
+
+### 8.7 命令
+
+```bash
+python src/kg/reasoning.py                      # 高血压 / 素食 / 坚果过敏 三个画像演示
+python src/kg/reasoning.py --profile 孕期 --top 5
+python src/kg/reasoning.py --explain 麻婆豆腐 --profile 素食
+python src/kg/reasoning.py --selftest           # 硬性排除不漏检 + 重复调用稳定
+```
+
+`reasoning.py` 同时提供模块级 `recommend(profile, top_k)` 与 `explain(dish, profile)`。
+输出中每道菜都附证据路径文本（如
+`高血压 → 钠每日上限 → 木耳豆腐汤 → 食盐 → 钠`）与关键食材句子
+（如 `麻婆豆腐的钠 532 mg/份中 52.5% 来自豆瓣酱（15 g 生重｜调味｜高钠调味料）`）。
+
+### 8.8 第二版不做的事
+
+- 数据集没有升糖指数（GI）、添加糖含量、烹饪损失字段，相关规则只用**替代判据**，
+  不编造数值；`is_proxy` 食材偏差仍未建模。
+- 打分权重（0.45/0.35/0.10/0.10）是工程设定而非领域知识，不写入规则表。
+- 单菜推荐不考虑同餐组合（整日/整周组合仍由 `src/search/mcts.py` 与
+  `src/constraints/evaluator.py` 负责）。
+
