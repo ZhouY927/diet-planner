@@ -144,6 +144,19 @@ class MenuEvaluator:
         return lower, upper, kind
 
     # ------------------------------------------------------------------ 求值
+    def targets(self) -> dict[str, dict]:
+        """硬/软约束的目标区间，供搜索/优化器复用同一份评估口径。"""
+        return {
+            name: {
+                "field": _field_of(name),
+                "lower": lower,
+                "upper": upper,
+                "target": target,
+                "kind": "hard" if name in HARD_NUTRIENTS else "soft",
+            }
+            for name, (lower, upper, target) in self._energies.items()
+        }
+
     def _resolve(self, dishes: list[str]) -> list[int]:
         unknown = [name for name in dishes if name.strip() not in self._index]
         if unknown:

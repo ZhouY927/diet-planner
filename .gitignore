@@ -19,6 +19,8 @@ data/processed/*
 !data/processed/dri_targets.csv
 results/*
 !results/.gitkeep
+# 实验结果 CSV 入库：基线/MCTS 的逐日指标需要与代码一起复现
+!results/*.csv
 *.pdf
 *.mp4
 *.pth
