@@ -11,6 +11,12 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+# 课程要求数据可复现：五个已冻结的派生 CSV 入库（源文件仍在期末报告/data，不修改）
+!data/processed/ingredients_zh.csv
+!data/processed/recipes.csv
+!data/processed/recipe_items.csv
+!data/processed/recipe_nutrition.csv
+!data/processed/dri_targets.csv
 results/*
 !results/.gitkeep
 *.pdf
