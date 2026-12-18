@@ -32,7 +32,12 @@ diet-planner/
 
 ## 运行方式
 
-系统层是 FastAPI 后端 + 单页前端（`src/app/main.py` + `src/app/static/index.html`），不依赖任何外网资源：
+系统层是 FastAPI 后端 + 单页前端（`src/app/main.py` + `src/app/static/index.html`），不依赖任何外网资源。
+
+两种启动方式：
+
+- 双击仓库根目录的 `start.bat`：自动切到脚本所在目录，用 conda 环境 `diet-planner` 的 Python 启动服务，服务就绪后自动打开 <http://127.0.0.1:8000>；按 Ctrl+C 或关闭窗口即停止服务。若 8000 端口已被占用会直接提示。
+- 命令行启动：
 
 ```bash
 pip install -r requirements.txt
