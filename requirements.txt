@@ -1,2 +1,4 @@
 pandas>=2.0
 networkx>=3.0
+fastapi>=0.110
+uvicorn>=0.27

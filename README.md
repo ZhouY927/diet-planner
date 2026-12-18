@@ -32,7 +32,25 @@ diet-planner/
 
 ## 运行方式
 
-待补。
+系统层是 FastAPI 后端 + 单页前端（`src/app/main.py` + `src/app/static/index.html`），不依赖任何外网资源：
+
+```bash
+pip install -r requirements.txt
+uvicorn src.app.main:app --reload
+```
+
+然后浏览器打开 <http://127.0.0.1:8000> 使用中文界面（三个一键预设画像：高血压 / 素食 / 减脂）；
+接口文档在 <http://127.0.0.1:8000/docs>。
+
+接口一览：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/plan` | 入参画像（性别、年龄、活动水平、健康状况多选、过敏/忌口、每日预算、偏好口味），返回七天菜单（每天 7 坑位）、每日营养与达标判定、周汇总、购物清单、每道菜的理由与证据路径、被排除的候选及原因 |
+| GET | `/explain/{dish}?profile=...` | 单菜解释，`profile` 传画像 JSON 或预设名（`高血压` / `素食` / `减脂` / `hypertension` …） |
+| GET | `/health` | 健康检查（数据装载情况、约束目标、缓存命中） |
+
+启动后进程内会缓存典型画像结果并后台预热三个预设，单次 `/plan` 一般在 3 秒内返回。
 
 ## 开发环境
 

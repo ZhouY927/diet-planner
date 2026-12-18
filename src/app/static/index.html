@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NutriPlan · 营养约束饮食规划</title>
+<style>
+  :root {
+    --bg: #f5f7f5;
+    --card: #ffffff;
+    --ink: #1f2a24;
+    --muted: #6b7a71;
+    --line: #dfe6e0;
+    --brand: #2f7d4f;
+    --brand-soft: #e8f3ec;
+    --warn: #b4761a;
+    --warn-soft: #fdf3e2;
+    --bad: #b23b3b;
+    --bad-soft: #fbeceb;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.6 "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    background: var(--brand); color: #fff; padding: 18px 24px;
+  }
+  header h1 { margin: 0; font-size: 20px; letter-spacing: .5px; }
+  header p { margin: 4px 0 0; font-size: 12.5px; opacity: .85; }
+  main {
+    display: grid; grid-template-columns: 340px 1fr; gap: 18px;
+    padding: 18px; align-items: start; max-width: 1500px; margin: 0 auto;
+  }
+  @media (max-width: 1080px) { main { grid-template-columns: 1fr; } }
+  section.card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 16px; margin-bottom: 18px;
+  }
+  section.card > h2 {
+    margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; gap: 8px;
+  }
+  section.card > h2 small { font-weight: 400; color: var(--muted); font-size: 12px; }
+  label.field { display: block; margin-bottom: 10px; font-size: 12.5px; color: var(--muted); }
+  label.field > select, label.field > input[type=number] {
+    width: 100%; margin-top: 4px; padding: 7px 8px; font-size: 13.5px; color: var(--ink);
+    background: #fff; border: 1px solid var(--line); border-radius: 7px;
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+  .chips label {
+    display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; font-size: 12.5px;
+    border: 1px solid var(--line); border-radius: 999px; background: #fbfcfb; cursor: pointer;
+  }
+  .chips label:has(input:checked) { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+  .chips input { accent-color: var(--brand); margin: 0; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button {
+    font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
+    background: #fff; padding: 8px 12px; color: var(--ink);
+  }
+  button:hover { border-color: var(--brand); color: var(--brand); }
+  button.primary {
+    width: 100%; background: var(--brand); border-color: var(--brand); color: #fff;
+    font-weight: 600; padding: 10px; margin-top: 6px;
+  }
+  button.primary:disabled { opacity: .6; cursor: progress; }
+  .presets { display: flex; gap: 8px; margin-bottom: 14px; }
+  .presets button { flex: 1; font-size: 12.5px; padding: 7px 4px; }
+  .hint { font-size: 12px; color: var(--muted); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .stat { border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; background: #fbfcfb; }
+  .stat b { display: block; font-size: 19px; line-height: 1.3; }
+  .stat span { font-size: 12px; color: var(--muted); }
+  .stat.ok b { color: var(--brand); }
+  .stat.warn b { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfa; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .slot {
+    display: inline-block; min-width: 34px; font-size: 11px; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; margin-right: 6px;
+  }
+  .dish {
+    display: block; text-align: left; width: 100%; background: none; border: none;
+    padding: 2px 0; margin: 0; font-size: 13px; color: var(--ink); cursor: pointer;
+  }
+  .dish:hover { color: var(--brand); text-decoration: underline; }
+  .tag { font-size: 11px; padding: 0 5px; border-radius: 4px; margin-left: 6px; }
+  .tag.ok { background: var(--brand-soft); color: var(--brand); }
+  .tag.warn { background: var(--warn-soft); color: var(--warn); }
+  .tag.bad { background: var(--bad-soft); color: var(--bad); }
+  .badges { display: flex; flex-wrap: wrap; gap: 5px; }
+  .badge {
+    font-size: 11.5px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line);
+    background: #fbfcfb; white-space: nowrap;
+  }
+  .badge.ok { background: var(--brand-soft); border-color: #bfdccb; color: #24603c; }
+  .badge.warn { background: var(--warn-soft); border-color: #efd7ae; color: #8a5a12; }
+  .badge.bad { background: var(--bad-soft); border-color: #ecc9c7; color: #8f2f2f; }
+  .notice {
+    border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 9px 12px;
+    border-radius: 0 8px 8px 0; margin-bottom: 10px; font-size: 12.5px; color: #6d4a10;
+  }
+  .notice b { display: block; margin-bottom: 2px; color: #583a0c; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 94vw);
+    background: #fff; border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.12);
+    padding: 18px 20px; overflow-y: auto; transform: translateX(102%);
+    transition: transform .22s ease; z-index: 20;
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer h3 { margin: 0 0 4px; font-size: 16px; }
+  .drawer .close { position: absolute; top: 12px; right: 14px; border: none; font-size: 20px; line-height: 1; }
+  .path {
+    font-family: Consolas, "Courier New", monospace; font-size: 11.5px; color: #33564a;
+    background: #f4f8f5; border: 1px solid #e2ece5; border-radius: 6px;
+    padding: 6px 8px; margin: 6px 0; word-break: break-all;
+  }
+  .drawer ul { padding-left: 18px; margin: 6px 0; }
+  .drawer li { margin-bottom: 6px; font-size: 12.5px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 24px 4px; text-align: center; }
+  .error {
+    border: 1px solid #ecc9c7; background: var(--bad-soft); color: #8f2f2f;
+    border-radius: 9px; padding: 12px 14px; font-size: 13px;
+  }
+  .error code { background: rgba(0,0,0,.05); padding: 0 4px; border-radius: 3px; }
+  details > summary { cursor: pointer; font-size: 13px; color: var(--brand); margin-bottom: 8px; }
+  .bar-wrap { height: 7px; background: #edf1ee; border-radius: 4px; overflow: hidden; margin-top: 5px; }
+  .bar-wrap > i { display: block; height: 100%; background: var(--brand); }
+  .bar-wrap > i.warn { background: #d79b34; }
+  .muted { color: var(--muted); }
+  .scroll { max-height: 420px; overflow: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NutriPlan · 营养约束饮食规划</h1>
+  <p>营养知识图谱多跳推理 + MCTS 日菜单搜索 + GA 整周优化 + 约束评估器（每人份口径：能量 1800±10%、蛋白 ≥55 g、钠 ≤2000 mg、钙 ≥800 mg、铁 ≥20 mg，纤维 ≥25 g 为软约束）</p>
+</header>
+
+<main>
+  <div>
+    <section class="card">
+      <h2>画像问卷 <small>点预设可一键填充</small></h2>
+      <div class="presets">
+        <button type="button" data-preset="hypertension">高血压</button>
+        <button type="button" data-preset="vegetarian">素食</button>
+        <button type="button" data-preset="weight_loss">减脂</button>
+      </div>
+
+      <div class="row2">
+        <label class="field">性别
+          <select id="sex"><option value="female">女</option><option value="male">男</option></select>
+        </label>
+        <label class="field">年龄（岁）
+          <input id="age" type="number" min="18" max="90" value="30">
+        </label>
+      </div>
+      <label class="field">活动水平
+        <select id="activity">
+          <option value="sedentary">久坐（几乎不运动）</option>
+          <option value="light" selected>轻体力（日常走动）</option>
+          <option value="moderate">中体力（每周运动 3–5 次）</option>
+          <option value="high">重体力（体力劳动/高强度训练）</option>
+        </select>
+      </label>
+      <label class="field">饮食模式
+        <select id="diet">
+          <option value="omnivore" selected>荤素不限</option>
+          <option value="vegetarian">蛋奶素</option>
+          <option value="vegan">纯素</option>
+        </select>
+      </label>
+
+      <div class="hint" style="margin-bottom:4px">健康状况（可多选）</div>
+      <div class="chips" id="conditions">
+        <label><input type="checkbox" value="hypertension">高血压</label>
+        <label><input type="checkbox" value="diabetes">糖尿病</label>
+        <label><input type="checkbox" value="pregnancy">孕期</label>
+        <label><input type="checkbox" value="weight_loss">减脂</label>
+      </div>
+
+      <div class="hint" style="margin-bottom:4px">过敏 / 忌口（可多选）</div>
+      <div class="chips" id="allergies">
+        <label><input type="checkbox" value="nut">坚果/花生</label>
+        <label><input type="checkbox" value="seafood">水产</label>
+        <label><input type="checkbox" value="soy">大豆</label>
+        <label><input type="checkbox" value="gluten">麸质</label>
+        <label><input type="checkbox" value="sesame">芝麻</label>
+        <label><input type="checkbox" value="lactose">乳糖不耐</label>
+      </div>
+
+      <div class="row2">
+        <label class="field">每日预算（元）
+          <input id="budget" type="number" min="5" max="500" step="1" value="30">
+        </label>
+        <label class="field">偏好口味
+          <select id="flavor">
+            <option value="">不限</option>
+            <option value="清淡">清淡</option>
+            <option value="咸鲜">咸鲜</option>
+            <option value="酸甜">酸甜</option>
+            <option value="甜">甜</option>
+            <option value="香辣">香辣</option>
+          </select>
+        </label>
+      </div>
+
+      <button class="primary" id="submit">生成一周方案</button>
+      <p class="hint" id="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>当前画像 <small>规则层人群链</small></h2>
+      <div id="profileBox" class="empty">尚未生成方案</div>
+    </section>
+  </div>
+
+  <div>
+    <div id="errorBox"></div>
+
+    <section class="card" id="summaryCard" style="display:none">
+      <h2>一周汇总</h2>
+      <div class="stats" id="stats"></div>
+      <div id="notices" style="margin-top:14px"></div>
+    </section>
+
+    <section class="card" id="chartCard" style="display:none">
+      <h2>每日能量 <small>绿色区间为 1800±10%（1620–1980 kcal）</small></h2>
+      <div id="energyChart"></div>
+      <h2 style="margin-top:18px">周均营养素 <small>相对各自目标下限的达成率</small></h2>
+      <div id="nutrientBars"></div>
+    </section>
+
+    <section class="card" id="weekCard" style="display:none">
+      <h2>七天菜单 <small>点菜名查看证据链</small></h2>
+      <div id="weekTable"></div>
+    </section>
+
+    <section class="card" id="shoppingCard" style="display:none">
+      <h2>购物清单 <small>一周每人份克数与成本</small></h2>
+      <div id="shopping"></div>
+    </section>
+
+    <section class="card" id="excludedCard" style="display:none">
+      <h2>被排除的候选 <small>规则层硬性排除，附原因</small></h2>
+      <div id="excluded"></div>
+    </section>
+
+    <section class="card" id="rulesCard" style="display:none">
+      <h2>命中的规则 <small>来自知识图谱规则层</small></h2>
+      <div id="rules"></div>
+    </section>
+  </div>
+</main>
+
+<aside class="drawer" id="drawer">
+  <button class="close" id="drawerClose" title="关闭">×</button>
+  <div id="drawerBody"><div class="empty">选择一道菜</div></div>
+</aside>
+
+<script>
+(function () {
+  "use strict";
+
+  var PRESETS = {
+    hypertension: { name: "高血压", sex: "female", age: 55, activity: "light",
+      conditions: ["hypertension"], diet: "omnivore", allergies: [],
+      lactose_intolerant: false, budget: 30, flavor: "" },
+    vegetarian: { name: "素食", sex: "female", age: 30, activity: "light",
+      conditions: [], diet: "vegetarian", allergies: [],
+      lactose_intolerant: false, budget: 30, flavor: "" },
+    weight_loss: { name: "减脂", sex: "female", age: 28, activity: "moderate",
+      conditions: ["weight_loss"], diet: "omnivore", allergies: [],
+      lactose_intolerant: false, budget: 30, flavor: "" }
+  };
+
+  var LABELS = {
+    kcal: "能量", protein_g: "蛋白质", sodium_mg: "钠",
+    calcium_mg: "钙", iron_mg: "铁", fiber_g: "膳食纤维"
+  };
+  var UNITS = {
+    kcal: "kcal", protein_g: "g", sodium_mg: "mg",
+    calcium_mg: "mg", iron_mg: "mg", fiber_g: "g"
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { profile: null, plan: null };
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        if (k === "class") node.className = attrs[k];
+        else if (k === "html") node.innerHTML = attrs[k];
+        else if (k === "text") node.textContent = attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k]);
+      });
+    }
+    (children || []).forEach(function (child) {
+      if (child) node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    });
+    return node;
+  }
+
+  function checkedValues(containerId) {
+    return Array.prototype.slice
+      .call(document.querySelectorAll("#" + containerId + " input:checked"))
+      .map(function (input) { return input.value; });
+  }
+
+  function fillPreset(key) {
+    var p = PRESETS[key];
+    $("sex").value = p.sex;
+    $("age").value = p.age;
+    $("activity").value = p.activity;
+    $("diet").value = p.diet;
+    $("budget").value = p.budget;
+    $("flavor").value = p.flavor;
+    document.querySelectorAll("#conditions input").forEach(function (input) {
+      input.checked = p.conditions.indexOf(input.value) >= 0;
+    });
+    document.querySelectorAll("#allergies input").forEach(function (input) {
+      input.checked = (input.value === "lactose" ? p.lactose_intolerant
+        : p.allergies.indexOf(input.value) >= 0);
+    });
+    collectProfile(); // 同步名称等
+    $("status").textContent = "已填入预设：" + p.name;
+  }
+
+  function collectProfile() {
+    var allergies = checkedValues("allergies");
+    var lactose = allergies.indexOf("lactose") >= 0;
+    var profile = {
+      name: "",
+      sex: $("sex").value,
+      age: parseInt($("age").value, 10) || 30,
+      activity: $("activity").value,
+      conditions: checkedValues("conditions"),
+      diet: $("diet").value,
+      allergies: allergies.filter(function (a) { return a !== "lactose"; }),
+      lactose_intolerant: lactose,
+      budget: parseFloat($("budget").value) || 30,
+      flavor: $("flavor").value || null
+    };
+    profile.name = profile.conditions.length === 1 && profile.conditions[0] === "hypertension" &&
+      profile.diet === "omnivore" && profile.allergies.length === 0 ? "高血压"
+      : profile.diet === "vegetarian" ? "素食"
+      : profile.conditions.indexOf("weight_loss") >= 0 ? "减脂"
+      : "自定义画像";
+    return profile;
+  }
+
+  function showError(message, detail) {
+    var box = $("errorBox");
+    box.innerHTML = "";
+    box.appendChild(el("div", { class: "error" }, [
+      el("b", { text: message }),
+      detail ? el("div", { class: "muted", style: "margin-top:6px", text: detail }) : null
+    ]));
+  }
+
+  function clearError() { $("errorBox").innerHTML = ""; }
+
+  function requestPlan(profile) {
+    var button = $("submit");
+    button.disabled = true;
+    $("status").textContent = "正在求解（知识图谱筛选 → 日菜单池 → GA）…";
+    clearError();
+    var started = Date.now();
+    fetch("/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(profile)
+    }).then(function (response) {
+      return response.json().then(function (body) { return { ok: response.ok, body: body }; });
+    }).then(function (result) {
+      button.disabled = false;
+      if (!result.ok) {
+        var err = result.body && result.body.error;
+        showError(err ? err.message : "请求失败",
+          err && err.detail ? JSON.stringify(err.detail) : "");
+        $("status").textContent = "求解失败";
+        return;
+      }
+      state.profile = profile;
+      state.plan = result.body;
+      $("status").textContent = "完成，用时 " + ((Date.now() - started) / 1000).toFixed(1) + " 秒";
+      render(result.body, profile);
+    }).catch(function (error) {
+      button.disabled = false;
+      showError("网络或服务异常", String(error));
+      $("status").textContent = "求解失败";
+    });
+  }
+
+  function render(plan, profile) {
+    renderProfile(plan, profile);
+    renderStats(plan);
+    renderNotices(plan);
+    renderEnergyChart(plan);
+    renderNutrientBars(plan);
+    renderWeek(plan);
+    renderShopping(plan);
+    renderExcluded(plan);
+    renderRules(plan);
+    ["summaryCard", "chartCard", "weekCard", "shoppingCard", "excludedCard", "rulesCard"]
+      .forEach(function (id) { $(id).style.display = ""; });
+  }
+
+  function renderProfile(plan, profile) {
+    var box = $("profileBox");
+    box.className = "";
+    box.innerHTML = "";
+    var info = plan.profile;
+    box.appendChild(el("div", null, [
+      el("b", { text: info.name }),
+      el("div", { class: "hint", text: info.labels.join(" · ") })
+    ]));
+    box.appendChild(el("div", { class: "hint", style: "margin-top:8px", text: "规则层人群链：" }));
+    var chain = (info.populations || []).map(function (p) { return p.name_zh; }).join(" → ");
+    box.appendChild(el("div", { class: "path", text: chain }));
+    box.appendChild(el("table", null, [
+      el("tbody", null, [
+        el("tr", null, [
+          el("td", { class: "muted", text: "每日预算" }),
+          el("td", { class: "num", text: profile.budget + " 元（放宽至 " + plan.summary.budget_yuan + " 元）" })
+        ]),
+        el("tr", null, [
+          el("td", { class: "muted", text: "偏好口味" }),
+          el("td", { class: "num", text: profile.flavor || "不限" })
+        ]),
+        el("tr", null, [
+          el("td", { class: "muted", text: "参考能量（Mifflin-St Jeor）" }),
+          el("td", { class: "num", text: Math.round(info.reference_energy_kcal) + " kcal" })
+        ]),
+        el("tr", null, [
+          el("td", { class: "muted", text: "本版评估口径" }),
+          el("td", { class: "num", text: "1800±10% kcal（DRI 成年女性轻体力）" })
+        ])
+      ])
+    ]));
+    $("profileBox").appendChild(el("p", { class: "hint", style: "margin:8px 0 0",
+      text: "日菜单池 " + plan.diagnostics.pool_days + " 份，实际参与 GA " +
+        plan.diagnostics.pool_days_used + " 份；求解用时 " + plan.diagnostics.seconds + " 秒。" }));
+  }
+
+  function renderStats(plan) {
+    var s = plan.summary;
+    var box = $("stats");
+    box.innerHTML = "";
+    function stat(label, value, cls) {
+      box.appendChild(el("div", { class: "stat " + (cls || "") }, [
+        el("b", { text: value }), el("span", { text: label })
+      ]));
+    }
+    stat("硬约束达标天数", s.hard_passed_days + " / " + s.n_days,
+      s.hard_passed_days === s.n_days ? "ok" : "warn");
+    stat("纤维达标天数（软）", s.fiber_passed_days + " / " + s.n_days,
+      s.fiber_passed_days === s.n_days ? "ok" : "warn");
+    stat("日均成本", s.cost_mean_yuan + " 元", "ok");
+    stat("周成本合计", s.cost_total_yuan + " 元");
+    stat("去重菜品", s.unique_dishes + " 道");
+    stat("同菜最多出现", s.max_dish_uses + " 次（上限 " + s.max_use_limit + "）",
+      s.max_dish_uses <= s.max_use_limit ? "ok" : "warn");
+  }
+
+  function renderNotices(plan) {
+    var box = $("notices");
+    box.innerHTML = "";
+    (plan.relaxations || []).forEach(function (item) {
+      box.appendChild(el("div", { class: "notice" }, [
+        el("b", { text: item.title }),
+        el("span", { text: item.detail })
+      ]));
+    });
+  }
+
+  function renderEnergyChart(plan) {
+    var days = plan.week;
+    var check = days[0].checks.hard.filter(function (c) { return c.field === "kcal"; })[0];
+    var lower = check && check.lower ? check.lower : 1620;
+    var upper = check && check.upper ? check.upper : 1980;
+    var maxValue = Math.max(upper * 1.12, Math.max.apply(null, days.map(function (d) {
+      return d.totals.kcal || 0;
+    })) * 1.05);
+    var w = 700, h = 240, padL = 46, padB = 28, padT = 14, padR = 10;
+    var innerW = w - padL - padR, innerH = h - padT - padB;
+    var step = innerW / days.length;
+    var y = function (v) { return padT + innerH - (v / maxValue) * innerH; };
+    var grid = "";
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (ratio) {
+      var value = Math.round(maxValue * ratio);
+      grid += '<line x1="' + padL + '" y1="' + y(value) + '" x2="' + (w - padR) +
+        '" y2="' + y(value) + '" stroke="#e7ece8" stroke-width="1"/>' +
+        '<text x="' + (padL - 8) + '" y="' + (y(value) + 4) + '" font-size="10" fill="#8a978f" ' +
+        'text-anchor="end">' + value + "</text>";
+    });
+    var band = '<rect x="' + padL + '" y="' + y(upper) + '" width="' + innerW +
+      '" height="' + (y(lower) - y(upper)) + '" fill="#e8f3ec"/>' +
+      '<line x1="' + padL + '" y1="' + y(lower) + '" x2="' + (w - padR) + '" y2="' + y(lower) +
+      '" stroke="#2f7d4f" stroke-dasharray="4 3" stroke-width="1"/>';
+    var bars = "";
+    days.forEach(function (day, index) {
+      var value = day.totals.kcal || 0;
+      var barW = Math.min(46, step * 0.55);
+      var x = padL + index * step + (step - barW) / 2;
+      var color = day.hard_passed ? "#2f7d4f" : "#d79b34";
+      bars += '<rect x="' + x + '" y="' + y(value) + '" width="' + barW + '" height="' +
+        (padT + innerH - y(value)) + '" fill="' + color + '" rx="3"/>' +
+        '<text x="' + (x + barW / 2) + '" y="' + (y(value) - 5) +
+        '" font-size="10.5" fill="#3d4a43" text-anchor="middle">' + Math.round(value) + "</text>" +
+        '<text x="' + (x + barW / 2) + '" y="' + (h - 10) +
+        '" font-size="11" fill="#6b7a71" text-anchor="middle">第' + day.day + "天</text>";
+    });
+    $("energyChart").innerHTML =
+      '<svg viewBox="0 0 ' + w + " " + h + '" width="100%" height="auto" role="img">' +
+      grid + band + bars +
+      '<text x="' + (w - padR) + '" y="' + (y(upper) - 5) +
+      '" font-size="10" fill="#2f7d4f" text-anchor="end">上限 ' + Math.round(upper) + " kcal</text>" +
+      '<text x="' + (w - padR) + '" y="' + (y(lower) + 13) +
+      '" font-size="10" fill="#2f7d4f" text-anchor="end">下限 ' + Math.round(lower) + " kcal</text>" +
+      "</svg>";
+  }
+
+  function renderNutrientBars(plan) {
+    var means = plan.summary.means;
+    var box = $("nutrientBars");
+    box.innerHTML = "";
+    var fields = ["kcal", "protein_g", "sodium_mg", "calcium_mg", "iron_mg", "fiber_g"];
+    var grid = el("div", { class: "stats" });
+    fields.forEach(function (field) {
+      var check = plan.week[0].checks.hard.concat(plan.week[0].checks.soft)
+        .filter(function (c) { return c.field === field; })[0] || {};
+      var value = means[field];
+      var target = field === "sodium_mg" ? (check.upper || 2000) : (check.lower || 1);
+      var ratio = Math.min(1.35, (value || 0) / target);
+      var pass = field === "sodium_mg" ? (value || 0) <= target : (value || 0) >= target;
+      var bar = el("div", { class: "bar-wrap" }, [
+        el("i", { class: pass ? "" : "warn", style: "width:" + Math.min(100, ratio * 100 / 1.35) + "%" })
+      ]);
+      grid.appendChild(el("div", { class: "stat " + (pass ? "ok" : "warn") }, [
+        el("b", { text: (value === null ? "—" : value) + " " + UNITS[field] }),
+        el("span", { text: LABELS[field] + "（周均）" }),
+        bar,
+        el("span", { class: "hint", text: (field === "sodium_mg" ? "上限 " : "下限 ") + target + " " + UNITS[field] })
+      ]));
+    });
+    box.appendChild(grid);
+  }
+
+  function renderWeek(plan) {
+    var box = $("weekTable");
+    box.innerHTML = "";
+    var table = el("table");
+    table.appendChild(el("thead", null, [
+      el("tr", null, [
+        el("th", { text: "天" }),
+        el("th", { text: "七道菜（按坑位）" }),
+        el("th", { class: "num", text: "能量" }),
+        el("th", { class: "num", text: "成本" }),
+        el("th", { text: "约束判定" })
+      ])
+    ]));
+    var body = el("tbody");
+    plan.week.forEach(function (day) {
+      var dishes = el("div");
+      day.dishes.forEach(function (dish) {
+        dishes.appendChild(el("button", {
+          class: "dish", type: "button",
+          onclick: function () { openDish(dish.name); }
+        }, [
+          el("span", { class: "slot", text: dish.slot }),
+          dish.name,
+          el("span", { class: "tag " + (dish.verdict === "recommended" ? "ok" : "bad"),
+            text: dish.verdict === "recommended" ? "可推荐" : "按份超限" }),
+          dish.relaxed ? el("span", { class: "tag warn", text: "放宽纳入" }) : null,
+          el("span", { class: "muted", style: "font-size:11px", text: " " + dish.flavor })
+        ]));
+      });
+      var badges = el("div", { class: "badges" });
+      day.checks.hard.concat(day.checks.soft).forEach(function (check) {
+        var cls = check.status === "达标" ? "ok" : (check.status === "覆盖不足" ? "" : "bad");
+        var text = LABELS[check.field] + " " + (check.value === null ? "—" : check.value) +
+          (check.gap ? "（" + (check.direction || "") + " " + check.gap + "）" : "");
+        badges.appendChild(el("span", { class: "badge " + cls, text: text, title: check.target }));
+      });
+      body.appendChild(el("tr", null, [
+        el("td", null, [el("b", { text: "第 " + day.day + " 天" }),
+          el("div", { class: "hint", text: day.hard_passed ? "硬约束全部达标" : "存在未达标项" })]),
+        el("td", null, [dishes]),
+        el("td", { class: "num", text: (day.totals.kcal || "—") + " kcal" }),
+        el("td", { class: "num", text: day.cost_yuan + " 元" }),
+        el("td", null, [badges])
+      ]));
+    });
+    table.appendChild(body);
+    box.appendChild(table);
+  }
+
+  function renderShopping(plan) {
+    var box = $("shopping");
+    box.innerHTML = "";
+    var total = plan.shopping_list.reduce(function (sum, row) { return sum + row.cost_yuan; }, 0);
+    box.appendChild(el("p", { class: "hint", style: "margin:0 0 8px",
+      text: "共 " + plan.shopping_list.length + " 种食材，按单价折算合计 " + total.toFixed(2) + " 元（一周一人份）" }));
+    var table = el("table");
+    table.appendChild(el("thead", null, [el("tr", null, [
+      el("th", { text: "食材" }), el("th", { text: "类别" }),
+      el("th", { class: "num", text: "一周克数" }), el("th", { class: "num", text: "成本（元）" })
+    ])]));
+    var body = el("tbody");
+    plan.shopping_list.forEach(function (row) {
+      body.appendChild(el("tr", null, [
+        el("td", { text: row.name }),
+        el("td", { class: "muted", text: row.category }),
+        el("td", { class: "num", text: row.grams }),
+        el("td", { class: "num", text: row.cost_yuan })
+      ]));
+    });
+    table.appendChild(body);
+    box.appendChild(el("div", { class: "scroll" }, [table]));
+  }
+
+  function renderExcluded(plan) {
+    var box = $("excluded");
+    box.innerHTML = "";
+    var info = plan.excluded;
+    box.appendChild(el("p", { class: "hint", style: "margin:0 0 8px",
+      text: "硬性排除 " + info.n_hard_excluded + " 道（过敏/忌口/饮食模式），按份上限被排除但已放宽纳入 " +
+        info.n_soft_relaxed + " 道。" }));
+
+    if ((info.by_rule || []).length) {
+      var statTable = el("table");
+      statTable.appendChild(el("thead", null, [el("tr", null, [
+        el("th", { text: "规则" }), el("th", { class: "num", text: "排除数" }),
+        el("th", { text: "示例" })
+      ])]));
+      var sbody = el("tbody");
+      info.by_rule.forEach(function (row) {
+        sbody.appendChild(el("tr", null, [
+          el("td", { text: row.rule_name }),
+          el("td", { class: "num", text: row.count }),
+          el("td", { class: "muted", text: (row.examples || []).join("、") })
+        ]));
+      });
+      statTable.appendChild(sbody);
+      box.appendChild(statTable);
+    }
+
+    var detail = el("details");
+    detail.appendChild(el("summary", { text: "展开逐道排除明细（含证据路径）" }));
+    var table = el("table");
+    table.appendChild(el("thead", null, [el("tr", null, [
+      el("th", { text: "菜品" }), el("th", { text: "类别" }), el("th", { text: "原因与路径" })
+    ])]));
+    var body = el("tbody");
+    (info.items || []).forEach(function (item) {
+      var cell = el("div");
+      item.reasons.forEach(function (reason) {
+        cell.appendChild(el("div", { text: "· " + reason.text }));
+        cell.appendChild(el("div", { class: "path", text: reason.path_text }));
+      });
+      body.appendChild(el("tr", null, [
+        el("td", { text: item.name }),
+        el("td", { class: "muted", text: item.category }),
+        el("td", null, [cell])
+      ]));
+    });
+    table.appendChild(body);
+    detail.appendChild(el("div", { class: "scroll" }, [table]));
+    box.appendChild(detail);
+  }
+
+  function renderRules(plan) {
+    var box = $("rules");
+    box.innerHTML = "";
+    var table = el("table");
+    table.appendChild(el("thead", null, [el("tr", null, [
+      el("th", { text: "规则" }), el("th", { text: "类型" }),
+      el("th", { text: "营养素 / 标签" }), el("th", { text: "阈值" }), el("th", { text: "依据" })
+    ])]));
+    var body = el("tbody");
+    (plan.rules || []).forEach(function (rule) {
+      body.appendChild(el("tr", null, [
+        el("td", { text: rule.name_zh }),
+        el("td", { class: "muted", text: rule.kind_label }),
+        el("td", { text: rule.nutrient || "—" }),
+        el("td", { class: "num", text: rule.threshold + " " + (rule.unit || "") }),
+        el("td", { class: "muted", text: rule.basis || "" })
+      ]));
+    });
+    table.appendChild(body);
+    box.appendChild(table);
+  }
+
+  function openDish(name) {
+    var drawer = $("drawer");
+    var body = $("drawerBody");
+    drawer.classList.add("open");
+    body.innerHTML = "";
+    body.appendChild(el("h3", { text: name }));
+    body.appendChild(el("p", { class: "hint", text: "正在获取证据链…" }));
+    if (!state.profile) return;
+    var url = "/explain/" + encodeURIComponent(name) +
+      "?profile=" + encodeURIComponent(JSON.stringify(state.profile));
+    fetch(url).then(function (response) {
+      return response.json().then(function (data) { return { ok: response.ok, data: data }; });
+    }).then(function (result) {
+      body.innerHTML = "";
+      if (!result.ok) {
+        var err = result.data && result.data.error;
+        body.appendChild(el("h3", { text: name }));
+        body.appendChild(el("div", { class: "error", text: err ? err.message : "获取失败" }));
+        return;
+      }
+      var data = result.data;
+      var recipe = data.recipe;
+      body.appendChild(el("h3", { text: recipe.name_zh }));
+      body.appendChild(el("div", { class: "badges", style: "margin:6px 0 10px" }, [
+        el("span", { class: "badge " + (data.verdict === "recommended" ? "ok" : "bad"),
+          text: data.verdict === "recommended" ? "画像下可推荐" : "画像下被排除" }),
+        el("span", { class: "badge", text: recipe.category }),
+        el("span", { class: "badge", text: "每份 " + recipe.cost_yuan + " 元" }),
+        el("span", { class: "badge", text: "得分 " + data.score })
+      ]));
+      body.appendChild(el("p", { style: "margin:0 0 8px", text: data.summary || "" }));
+
+      if ((data.violations || []).length) {
+        body.appendChild(el("b", { text: "违规" }));
+        var ul = el("ul");
+        data.violations.forEach(function (item) {
+          ul.appendChild(el("li", null, [el("span", { text: item.text })]));
+          if (item.path_text) ul.appendChild(el("div", { class: "path", text: item.path_text }));
+        });
+        body.appendChild(ul);
+      }
+
+      if ((data.evidence || []).length) {
+        body.appendChild(el("b", { text: "证据链" }));
+        var list = el("ul");
+        data.evidence.forEach(function (item) {
+          list.appendChild(el("li", null, [el("span", { text: item.text })]));
+          if (item.path_text) list.appendChild(el("div", { class: "path", text: item.path_text }));
+        });
+        body.appendChild(list);
+      }
+
+      if ((data.key_ingredients || []).length) {
+        body.appendChild(el("b", { text: "关键食材贡献" }));
+        var keys = el("ul");
+        data.key_ingredients.forEach(function (text) { keys.appendChild(el("li", { text: text })); });
+        body.appendChild(keys);
+      }
+
+      if ((data.penalties || []).length) {
+        body.appendChild(el("b", { text: "扣分项" }));
+        var pens = el("ul");
+        data.penalties.forEach(function (item) {
+          pens.appendChild(el("li", { text: item.text || JSON.stringify(item) }));
+        });
+        body.appendChild(pens);
+      }
+
+      if ((data.missing_data || []).length) {
+        body.appendChild(el("b", { text: "数据缺口" }));
+        var miss = el("ul");
+        data.missing_data.forEach(function (item) {
+          miss.appendChild(el("li", { text: item.nutrient + "：" + item.note }));
+        });
+        body.appendChild(miss);
+      }
+    }).catch(function (error) {
+      body.innerHTML = "";
+      body.appendChild(el("div", { class: "error", text: "获取失败：" + error }));
+    });
+  }
+
+  document.querySelectorAll("[data-preset]").forEach(function (button) {
+    button.addEventListener("click", function () { fillPreset(button.getAttribute("data-preset")); });
+  });
+  $("submit").addEventListener("click", function () { requestPlan(collectProfile()); });
+  $("drawerClose").addEventListener("click", function () { $("drawer").classList.remove("open"); });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") $("drawer").classList.remove("open");
+  });
+})();
+</script>
+</body>
+</html>

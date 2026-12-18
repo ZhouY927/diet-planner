@@ -37,6 +37,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import pandas as pd
 
@@ -163,12 +164,22 @@ def build_day_pool(
     reward: Reward,
     bounds: dict[str, tuple[float | None, float | None]],
     args: argparse.Namespace,
+    hard_check: Callable[[tuple[str, ...]], bool] | None = None,
 ) -> tuple[list[DayMenu], dict]:
-    """建日菜单池：MCTS 周搜索保证存在「同菜 ≤ 上限」的 7 天组合，独立日搜索补足并补纤维达标日。"""
+    """建日菜单池：MCTS 周搜索保证存在「同菜 ≤ 上限」的 7 天组合，独立日搜索补足并补纤维达标日。
+
+    ``hard_check`` 可选，用于替换默认的 evaluator 硬约束复评（应用层在画像口径下放宽能量区间时
+    传入，按 ``library`` 的区间判定）；不传则保持「按 evaluator 复评」的原有行为。
+    """
     name_to_dish = {dish.name: dish for dishes in catalog.values() for dish in dishes}
     pool: list[DayMenu] = []
     seen: set[tuple[str, ...]] = set()
     stats = {"weeks": 0, "valid_weeks": 0, "from_weeks": 0, "from_days": 0, "seed_tries": 0}
+
+    def passes(names: tuple[str, ...]) -> bool:
+        if hard_check is not None:
+            return hard_check(names)
+        return evaluator.evaluate(list(names))["hard_passed"]
 
     def add(dishes_by_slot: tuple[Dish, ...]) -> bool:
         key = tuple(dish.name for dish in dishes_by_slot)
@@ -176,7 +187,7 @@ def build_day_pool(
             return False
         seen.add(key)
         day = library.build(dishes_by_slot)
-        if not evaluator.evaluate(list(day.names))["hard_passed"]:
+        if not passes(day.names):
             return False
         pool.append(day)
         return True
@@ -221,7 +232,7 @@ def build_day_pool(
         # 池子已满时只收纤维达标日；未满时照单全收
         if full and not day.fiber_ok:
             continue
-        if not evaluator.evaluate(list(day.names))["hard_passed"]:
+        if not passes(day.names):
             continue
         seen.add(key)
         pool.append(day)
