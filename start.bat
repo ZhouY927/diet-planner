@@ -49,11 +49,12 @@ echo [信息] 启动中，首次启动需要装载数据，请稍候几秒。
 echo [信息] 访问地址：%URL%
 echo [信息] 接口文档：%URL%/docs
 echo [信息] 停止方式：在本窗口按 Ctrl+C，或直接关闭本窗口。
-echo [信息] 提示：服务就绪后会自动打开浏览器，若页面连不上刷新一次即可。
+echo [信息] 提示：/health 就绪后会自动打开一次浏览器。
 echo.
 
-rem 后台等待服务就绪（最多约 90 秒）再自动打开浏览器
-start "" /b cmd /q /c "for /l %%i in (1,1,90) do (ping -n 2 127.0.0.1 >nul & curl -s -o NUL %URL%/health && (start %URL% & exit)) & start %URL%"
+rem 后台等待 /health 可用（最多重试约 60 秒）后再打开浏览器。
+rem 这里只写了一个 start，靠 curl 的重试完成等待，不含循环，保证浏览器只被打开一次。
+start "" /b cmd /q /c "curl.exe -s -f -o NUL --retry 60 --retry-delay 1 --retry-connrefused %URL%/health && start %URL%"
 
 rem 前台运行 uvicorn：按 Ctrl+C 或关闭窗口时随脚本一起结束，不留后台进程
 %PY_CMD% -m uvicorn src.app.main:app --host %HOST% --port %PORT%
