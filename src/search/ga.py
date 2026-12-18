@@ -180,7 +180,7 @@ def build_day_pool(
     """建日菜单池：MCTS 周搜索保证存在「同菜 ≤ 上限」的 7 天组合，独立日搜索补足并补纤维达标日。
 
     ``hard_check`` 可选，用于替换默认的 evaluator 硬约束复评（应用层在画像口径下放宽能量区间时
-    传入，按 ``library`` 的区间判定）；不传则保持「按 evaluator 复评」的原有行为。
+    传入，按 ``library`` 的区间判定）；不传则按 evaluator 复评。
     ``prior`` 为语义先验 {菜名: 0–1}，只影响候选剪枝与模拟回报的排序，不参与任何营养判定。
     """
     name_to_dish = {dish.name: dish for dishes in catalog.values() for dish in dishes}

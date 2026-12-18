@@ -702,7 +702,7 @@ class Planner:
         return ""
 
     def _reference_energy(self, payload: ProfileIn) -> float:
-        """Mifflin-St Jeor 参考能量（仅用于展示「本版按 1800 kcal 口径评估」的对照）。"""
+        """Mifflin-St Jeor 参考能量（仅用于与「按 1800 kcal 口径评估」对照展示）。"""
         base = 10 * 60 + 6.25 * 165 - 5 * payload.age
         base = base - 161 if payload.sex == "female" else base + 5
         return round(base * ACTIVITY_FACTORS[payload.activity], 0)

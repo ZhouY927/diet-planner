@@ -1,4 +1,4 @@
-"""营养知识图谱 loader（第一版）。
+"""营养知识图谱 loader。
 
 把 ``data/processed/`` 下五个已冻结的 CSV 读成 pandas DataFrame，构建
 ``networkx.MultiDiGraph``，并提供按食材分解菜品营养素贡献的查询接口。
@@ -127,7 +127,7 @@ class NutritionKG:
 
     def __init__(self, data_dir: str | Path | None = None) -> None:
         self.data_dir = Path(data_dir) if data_dir else DEFAULT_DATA_DIR
-        self.graph = nx.MultiDiGraph(name="NutriPlan-KG-v1")
+        self.graph = nx.MultiDiGraph(name="NutriPlan-KG")
         self._recipes_by_name: dict[str, str] = {}
         self._recipes_by_id: dict[str, str] = {}
         self._nutrition_by_id: dict[str, dict] = {}
@@ -518,7 +518,7 @@ def main() -> int:
     kg = load_kg()
     stats = kg.summary()
     by_type = stats["by_type"]
-    print("=== NutriPlan 营养知识图谱 v1 ===")
+    print("=== NutriPlan 营养知识图谱 ===")
     print(f"数据目录: {kg.data_dir}")
     print(
         f"节点 {stats['nodes']} 个（"

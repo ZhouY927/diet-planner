@@ -78,7 +78,7 @@ DEFAULT_REPORT = REPO_ROOT / "results" / "hallucination_report.txt"
 DEFAULT_CACHE = REPO_ROOT / ".cache" / "hallucination.json"
 ENV_FILE = REPO_ROOT / ".env"
 
-PROMPT_VERSION = "v3"  # 提示词改动时递增，使旧缓存自然失效
+PROMPT_VERSION = "v3"  # 提示词改动时递增，使缓存随提示词变化自然失效
 MIN_COVERAGE = 95.0  # 与 constraints/evaluator.py 的信任阈值一致
 DEFAULT_NUTRIENTS = ("kcal", "protein_g", "sodium_mg", "calcium_mg", "iron_mg", "fiber_g")
 CONDITIONS = ("A", "B", "C")

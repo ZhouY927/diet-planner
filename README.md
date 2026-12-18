@@ -32,7 +32,7 @@ diet-planner/
 ## 数据与自洽性
 
 项目只保留运行必需的 `data/processed/` 五张 CSV（食材、菜谱、明细、逐菜营养、DRI 目标），
-它们是**已冻结的派生数据**：入库、只读，版本信息（行数与 md5）记录在
+它们是**已冻结的派生数据**：入库、只读，行数与 md5 记录在
 [`docs/schema.md`](docs/schema.md) §1.1。
 
 `python src/constraints/evaluator.py --check` 做**不依赖任何外部脚本**的五表算术自洽检查：
