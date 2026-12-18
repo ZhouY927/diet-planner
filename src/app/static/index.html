@@ -216,6 +216,21 @@
       <h2>当前画像 <small>规则层人群链</small></h2>
       <div id="profileBox" class="empty">尚未生成方案</div>
     </section>
+
+    <section class="card">
+      <h2>口味反馈校准 <small>5–10 条，写满后重新生成即生效</small></h2>
+      <label class="field">选择菜品
+        <select id="fbDish"><option value="">载入中…</option></select>
+      </label>
+      <div class="chips" id="fbVerdict">
+        <label><input type="radio" name="fbv" value="dislike" checked>不想吃</label>
+        <label><input type="radio" name="fbv" value="like">想吃</label>
+      </div>
+      <button type="button" id="fbAdd">添加这条反馈</button>
+      <div id="fbList" class="hint" style="margin-top:10px">还没有反馈（留空即不做校准）</div>
+      <p class="hint">反馈会更新食材/口味/类别权重：不想吃的菜从候选里剔除，同口味/同类别的菜降权；
+        营养口径与硬约束判定不变。先删空反馈再生成一次，可对比校准前后的差异。</p>
+    </section>
   </div>
 
   <div>
@@ -247,6 +262,11 @@
     <section class="card" id="excludedCard" style="display:none">
       <h2>被排除的候选 <small>规则层硬性排除，附原因</small></h2>
       <div id="excluded"></div>
+    </section>
+
+    <section class="card" id="calibrationCard" style="display:none">
+      <h2>偏好校准结果 <small>小样本反馈 → 食材/口味/类别权重</small></h2>
+      <div id="calibration"></div>
     </section>
 
     <section class="card" id="rulesCard" style="display:none">
@@ -288,6 +308,8 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var state = { profile: null, plan: null };
+  var feedback = [];   // [{dish, liked}] 小样本偏好反馈，5–10 条才生效
+  var dishOptions = [];
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -310,6 +332,51 @@
     return Array.prototype.slice
       .call(document.querySelectorAll("#" + containerId + " input:checked"))
       .map(function (input) { return input.value; });
+  }
+
+  function loadDishes() {
+    fetch("/dishes").then(function (response) { return response.json(); })
+      .then(function (data) {
+        dishOptions = data.dishes || [];
+        var select = $("fbDish");
+        select.innerHTML = "";
+        var groups = {};
+        dishOptions.forEach(function (item) {
+          if (!groups[item.category]) {
+            groups[item.category] = el("optgroup", { label: item.category });
+            select.appendChild(groups[item.category]);
+          }
+          groups[item.category].appendChild(el("option", {
+            value: item.name, text: item.name + "（" + item.flavor + "）"
+          }));
+        });
+      })
+      .catch(function () {
+        $("fbDish").innerHTML = '<option value="">候选菜载入失败</option>';
+      });
+  }
+
+  function renderFeedback() {
+    var box = $("fbList");
+    box.innerHTML = "";
+    if (!feedback.length) {
+      box.appendChild(el("span", { class: "hint", text: "还没有反馈（留空即不做校准）" }));
+      return;
+    }
+    box.appendChild(el("div", { class: "muted", style: "margin-bottom:6px",
+      text: "已收集 " + feedback.length + " 条（需 5–10 条）" }));
+    var chips = el("div", { class: "chips" });
+    feedback.forEach(function (item, index) {
+      chips.appendChild(el("span", { class: "badge " + (item.liked ? "ok" : "bad") }, [
+        el("span", { text: item.dish + " · " + (item.liked ? "想吃" : "不想吃") }),
+        el("button", {
+          type: "button", title: "删除这条反馈", text: "×",
+          style: "border:none;background:none;padding:0 0 0 6px;cursor:pointer",
+          onclick: function () { feedback.splice(index, 1); renderFeedback(); }
+        })
+      ]));
+    });
+    box.appendChild(chips);
   }
 
   function fillPreset(key) {
@@ -344,7 +411,10 @@
       allergies: allergies.filter(function (a) { return a !== "lactose"; }),
       lactose_intolerant: lactose,
       budget: parseFloat($("budget").value) || 30,
-      flavor: $("flavor").value || null
+      flavor: $("flavor").value || null,
+      feedback: feedback.map(function (item) {
+        return { dish: item.dish, liked: item.liked };
+      })
     };
     profile.name = profile.conditions.length === 1 && profile.conditions[0] === "hypertension" &&
       profile.diet === "omnivore" && profile.allergies.length === 0 ? "高血压"
@@ -367,6 +437,10 @@
 
   function requestPlan(profile) {
     var button = $("submit");
+    if (feedback.length && (feedback.length < 5 || feedback.length > 10)) {
+      showError("反馈条数不合法", "偏好反馈需 5–10 条（当前 " + feedback.length + " 条）：请补足或删空后再生成");
+      return;
+    }
     button.disabled = true;
     $("status").textContent = "正在求解（知识图谱筛选 → 日菜单池 → GA）…";
     clearError();
@@ -409,6 +483,7 @@
     renderRules(plan);
     ["summaryCard", "chartCard", "weekCard", "shoppingCard", "excludedCard", "rulesCard"]
       .forEach(function (id) { $(id).style.display = ""; });
+    renderCalibration(plan);   // 无反馈时由它把卡片隐藏
   }
 
   function renderProfile(plan, profile) {
@@ -675,6 +750,50 @@
     box.appendChild(detail);
   }
 
+  function renderCalibration(plan) {
+    var card = $("calibrationCard");
+    var info = plan.calibration;
+    if (!info) { card.style.display = "none"; return; }
+    card.style.display = "";
+    var box = $("calibration");
+    box.innerHTML = "";
+    box.appendChild(el("p", { class: "hint", style: "margin:0 0 8px", text: info.note }));
+    box.appendChild(el("div", { class: "badges", style: "margin-bottom:10px" }, [
+      el("span", { class: "badge", text: "反馈 " + info.n_feedback + " 条" }),
+      el("span", { class: "badge ok", text: "想吃 " + (info.liked || []).length + " 道" }),
+      el("span", { class: "badge bad", text: "不想吃 " + (info.disliked || []).length + " 道" }),
+      el("span", { class: "badge warn", text: "剔除 " + (info.dropped || []).length + " 道" })
+    ]));
+
+    var table = el("table");
+    table.appendChild(el("thead", null, [el("tr", null, [
+      el("th", { text: "菜" }), el("th", { text: "类别" }),
+      el("th", { class: "num", text: "权重" }), el("th", { text: "处理" })
+    ])]));
+    var body = el("tbody");
+    function addRow(row, category, action) {
+      body.appendChild(el("tr", null, [
+        el("td", { text: row.name }),
+        el("td", { class: "muted", text: category || "" }),
+        el("td", { class: "num", text: row.weight }),
+        el("td", { class: "muted", text: action })
+      ]));
+    }
+    (info.dropped || []).forEach(function (row) { addRow(row, row.category, "已从候选剔除"); });
+    (info.downweighted || []).slice(0, 8).forEach(function (row) { addRow(row, "", "降权保留"); });
+    (info.upweighted || []).slice(0, 5).forEach(function (row) { addRow(row, "", "加权"); });
+    table.appendChild(body);
+    box.appendChild(el("div", { class: "scroll" }, [table]));
+
+    if ((info.kept_for_feasibility || []).length) {
+      box.appendChild(el("p", { class: "hint",
+        text: "为保证坑位可行而补回的菜：" + info.kept_for_feasibility.join("、") }));
+    }
+    var weights = info.weights || {};
+    box.appendChild(el("p", { class: "hint", text: "维度权重（1.0 为中性）：口味 "
+      + JSON.stringify(weights.flavor || {}) + "；类别 " + JSON.stringify(weights.category || {}) }));
+  }
+
   function renderRules(plan) {
     var box = $("rules");
     box.innerHTML = "";
@@ -782,11 +901,22 @@
   document.querySelectorAll("[data-preset]").forEach(function (button) {
     button.addEventListener("click", function () { fillPreset(button.getAttribute("data-preset")); });
   });
+  $("fbAdd").addEventListener("click", function () {
+    var dish = $("fbDish").value;
+    if (!dish) return;
+    var liked = document.querySelector("#fbVerdict input[name=fbv]:checked").value === "like";
+    var existing = feedback.filter(function (item) { return item.dish === dish; })[0];
+    if (existing) existing.liked = liked;
+    else feedback.push({ dish: dish, liked: liked });
+    renderFeedback();
+  });
   $("submit").addEventListener("click", function () { requestPlan(collectProfile()); });
   $("drawerClose").addEventListener("click", function () { $("drawer").classList.remove("open"); });
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") $("drawer").classList.remove("open");
   });
+  loadDishes();
+  renderFeedback();
 })();
 </script>
 </body>

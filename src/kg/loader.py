@@ -144,7 +144,8 @@ class NutritionKG:
         missing = [name for name in FILES if not (self.data_dir / name).exists()]
         if missing:
             raise FileNotFoundError(
-                f"缺少数据文件（请确认已从期末报告/data 复制）: {missing}，目录: {self.data_dir}"
+                f"缺少数据文件（请确认 data/processed 已就位，可由 data/reference/build_dataset.py 重建）: "
+                f"{missing}，目录: {self.data_dir}"
             )
 
         self.ingredients_df = pd.read_csv(self.data_dir / "ingredients_zh.csv", encoding="utf-8-sig")

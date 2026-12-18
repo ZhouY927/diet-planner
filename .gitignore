@@ -11,7 +11,7 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
-# 课程要求数据可复现：五个已冻结的派生 CSV 入库（源文件仍在期末报告/data，不修改）
+# 数据可复现：五个已冻结的派生 CSV 入库（重建脚本与数据说明在 data/reference/，原始 zip 在 data/raw/ 不入库）
 !data/processed/ingredients_zh.csv
 !data/processed/recipes.csv
 !data/processed/recipe_items.csv
@@ -21,8 +21,13 @@ results/*
 !results/.gitkeep
 # 实验结果 CSV 入库：基线/MCTS 的逐日指标需要与代码一起复现
 !results/*.csv
+# 语义先验消融与偏好校准的演示输出也需要入库（便于对照论文里的数字）
+!results/llm_ablation.txt
+!results/calibration_demo.txt
 *.pdf
 *.mp4
 *.pth
 *.ckpt
 logs/
+# 大模型语义先验的本地缓存（按画像哈希缓存，不入库）
+.cache/

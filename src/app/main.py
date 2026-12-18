@@ -14,10 +14,13 @@
 1. **硬性排除**：KG 的 ``tag_exclusion``（过敏 / 素食）一律不进候选。
 2. **按份营养素上限**：KG 的 ``nutrient_cap``（如减脂的脂肪供能比）默认也排除；只有当某个坑位
    候选少于 ``SLOT_MIN_CANDIDATES`` 道、日菜单无法凑齐时，才纳入这部分菜并明确标注。
-3. **能量区间**：若该画像候选菜的单日能量上限（各坑位上限之和）低于 1800±10% 的下限，
+3. **偏好校准**：前端可提交 5–10 条「想吃 / 不想吃」反馈，``src/search/calibrate.py`` 据此给出
+   食材/口味/类别权重；权重低于 ``DROP_WEIGHT`` 的菜从候选中剔除，其余按 ``quality`` 并入 GA
+   适应度。校准只改偏好，不改营养口径。
+4. **能量区间**：若该画像候选菜的单日能量上限（各坑位上限之和）低于 1800±10% 的下限，
    说明数据侧不可达（例如全素食候选上限仅 1605 kcal），此时把搜索用的能量下限下调一个
    目标能量容差，报告仍按 evaluator 的 1800±10% 判定并给出每日缺口。
-4. **预算 / 口味**：预算用于裁剪日菜单池（不足则逐级放宽并标注）；口味作为日菜单池的
+5. **预算 / 口味**：预算用于裁剪日菜单池（不足则逐级放宽并标注）；口味作为日菜单池的
    偏好排序与裁剪依据，最终由 GA 在成本/纤维/多样性上折中。
 
 运行::
@@ -53,6 +56,14 @@ if str(SRC_DIR) not in sys.path:
 
 from constraints.evaluator import ENERGY_TOLERANCE, MenuEvaluator  # noqa: E402
 from kg.reasoning import Profile, default_engine  # noqa: E402
+from search.calibrate import (  # noqa: E402
+    DROP_WEIGHT,
+    MAX_FEEDBACK,
+    MIN_FEEDBACK,
+    Calibrator,
+    CalibrationWeights,
+    Feedback,
+)
 from search.ga import DayLibrary, Objective, build_day_pool, run_ga  # noqa: E402
 from search.mcts import FIELDS, MAX_USE, OUTPUT_SLOTS, SEARCH_SLOTS, Reward, build_dishes  # noqa: E402
 
@@ -79,6 +90,8 @@ POOL_ARGS = {
 }
 BUDGET_RELAX_STEPS = (0.15, 0.35, 0.6)  # 预算逐级放宽比例
 FLAVOR_MIN_HITS = 4  # 一天七道菜里至少几道符合偏好口味才算「贴合」
+CALIB_MIN_SLOT = 4  # 偏好校准剔除后，每个坑位至少保留的候选数
+CALIB_W_QUALITY = 0.35  # 校准权重（归一到 0–1 的 quality）并入 GA 适应度的权重
 
 FLAVOR_LABELS = ("清淡", "咸鲜", "酸甜", "甜", "香辣")  # 与前端下拉一致；匹配按口味字符串子串判定
 CONDITION_LABELS = {
@@ -99,6 +112,13 @@ ACTIVITY_FACTORS = {"sedentary": 1.2, "light": 1.375, "moderate": 1.55, "high": 
 
 
 # ---------------------------------------------------------------------- 入参模型
+class FeedbackIn(BaseModel):
+    """一条偏好反馈：这道菜想不想吃（用于小样本校准）。"""
+
+    dish: str = Field(..., min_length=1, max_length=40, description="菜名，必须是 recipes.csv 里的菜")
+    liked: bool = Field(False, description="True=想吃，False=不想吃")
+
+
 class ProfileIn(BaseModel):
     """问卷画像。字段与 KG 规则表的触发条件一一对应，枚举值不做自由文本，避免脏输入进规则层。"""
 
@@ -116,6 +136,9 @@ class ProfileIn(BaseModel):
     lactose_intolerant: bool = False
     budget: float = Field(30.0, gt=0, le=500, description="每人每天预算（元）")
     flavor: Literal["清淡", "咸鲜", "酸甜", "甜", "香辣"] | None = None
+    feedback: list[FeedbackIn] = Field(
+        default_factory=list, description="小样本偏好反馈：留空表示不校准，填写需 5–10 条"
+    )
 
     @field_validator("conditions", "allergies")
     @classmethod
@@ -125,6 +148,19 @@ class ProfileIn(BaseModel):
             if item not in seen:
                 seen.append(item)
         return seen
+
+    @field_validator("feedback")
+    @classmethod
+    def _check_feedback(cls, value: list[FeedbackIn]) -> list[FeedbackIn]:
+        """同一道菜只保留最后一条反馈；非空时条数必须在 5–10 条之间。"""
+        merged: dict[str, bool] = {}
+        for item in value:
+            merged[str(item.dish).strip()] = item.liked
+        if merged and not MIN_FEEDBACK <= len(merged) <= MAX_FEEDBACK:
+            raise ValueError(
+                f"偏好反馈需 {MIN_FEEDBACK}–{MAX_FEEDBACK} 条（当前 {len(merged)} 条），或留空不校准"
+            )
+        return [FeedbackIn(dish=dish, liked=liked) for dish, liked in merged.items()]
 
     def to_profile(self) -> Profile:
         """问卷画像 → KG 画像（只保留规则层认识的字段）。"""
@@ -145,6 +181,8 @@ class ProfileIn(BaseModel):
         out += [f"{ALLERGY_LABELS[a]}过敏" for a in self.allergies]
         if self.lactose_intolerant:
             out.append("乳糖不耐")
+        if self.feedback:
+            out.append(f"偏好校准 {len(self.feedback)} 条")
         return out or ["无特殊限制"]
 
     def cache_key(self) -> str:
@@ -178,10 +216,12 @@ class Planner:
         self.fiber_target = self.targets["膳食纤维"]["lower"]
         self.catalog = build_dishes(self.evaluator, self.data_dir)
         self.all_dishes = {dish.name for dishes in self.catalog.values() for dish in dishes}
+        self.calibrator = Calibrator(self.data_dir)
         self._load_side_data()
         self._explain_cache: dict[tuple, dict] = {}
         self._cost_cache: dict[str, float] = {}
         self._library_cache: dict[tuple, DayLibrary] = {}
+        self._calibration_cache: dict[tuple, CalibrationWeights] = {}
         self._plan_cache: dict[str, dict] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._lock_guard = threading.Lock()
@@ -239,6 +279,79 @@ class Planner:
 
     def _catalog(self, allowed: set[str]) -> dict[str, list]:
         return {slot: [d for d in dishes if d.name in allowed] for slot, dishes in self.catalog.items()}
+
+    # ------------------------------------------------------------------ 偏好校准
+    def _calibration(self, feedback: tuple[tuple[str, bool], ...]) -> CalibrationWeights:
+        """按反馈拟合权重（同一组反馈只算一次）；菜名不在菜谱里时转成 422。"""
+        weights = self._calibration_cache.get(feedback)
+        if weights is None:
+            try:
+                weights = self.calibrator.fit([Feedback(dish, liked) for dish, liked in feedback])
+            except KeyError as exc:
+                raise ApiError(
+                    "unknown_dish",
+                    str(exc),
+                    status=422,
+                    detail={"hint": "菜名需与 GET /dishes 返回的一致"},
+                ) from exc
+            self._calibration_cache[feedback] = weights
+        return weights
+
+    def _apply_calibration(
+        self, catalog: dict[str, list], weights: CalibrationWeights
+    ) -> tuple[dict[str, list], dict]:
+        """按权重剔除「不想吃」的菜；坑位候选太少时按权重补回，保证日菜单可行。"""
+        names_all = [dish.name for slot in SEARCH_SLOTS for dish in catalog[slot]]
+        kept_catalog: dict[str, list] = {}
+        dropped: list[dict] = []
+        restored: list[str] = []
+        for slot in SEARCH_SLOTS:
+            kept = [d for d in catalog[slot] if weights.dish_weight(d.name) >= DROP_WEIGHT]
+            dropped += [
+                {"name": d.name, "category": slot, "weight": round(weights.dish_weight(d.name), 3)}
+                for d in catalog[slot]
+                if weights.dish_weight(d.name) < DROP_WEIGHT
+            ]
+            if len(kept) < CALIB_MIN_SLOT:
+                extra = sorted(
+                    (d for d in catalog[slot] if d not in kept),
+                    key=lambda d: -weights.dish_weight(d.name),
+                )[: CALIB_MIN_SLOT - len(kept)]
+                kept += extra
+                restored += [d.name for d in extra]
+            kept_catalog[slot] = kept
+
+        ranked = sorted(
+            ((name, weights.dish_weight(name)) for name in names_all),
+            key=lambda kv: (kv[1], kv[0]),
+        )
+        block = {
+            "n_feedback": weights.n_feedback,
+            "liked": list(weights.liked),
+            "disliked": list(weights.disliked),
+            "drop_threshold": DROP_WEIGHT,
+            "n_candidates": len(names_all),
+            "dropped": sorted(dropped, key=lambda item: (item["weight"], item["name"])),
+            "kept_for_feasibility": restored,
+            "downweighted": [
+                {"name": name, "weight": round(weight, 3)}
+                for name, weight in ranked
+                if DROP_WEIGHT <= weight < 0.95
+            ][:12],
+            "upweighted": [
+                {"name": name, "weight": round(weight, 3)}
+                for name, weight in reversed(ranked)
+                if weight > 1.05
+            ][:8],
+            "weights": {
+                "ingredient": dict(sorted(weights.ingredient.items())),
+                "flavor": dict(sorted(weights.flavor.items())),
+                "category": dict(sorted(weights.category.items())),
+                "dish": dict(sorted(weights.dish.items())),
+            },
+            "note": weights.summary(),
+        }
+        return kept_catalog, block
 
     @staticmethod
     def _energy_ceiling(catalog: dict[str, list]) -> float:
@@ -327,6 +440,32 @@ class Planner:
                 detail={"empty_slots": still, "hint": "请放宽过敏/忌口或饮食模式后重试"},
             )
         relaxed_names = {item["name"] for item in relaxed_in}
+
+        # ①.5 偏好校准：5–10 条反馈 → 食材/口味/类别权重；低权重菜剔除，其余并入 GA 适应度
+        calibration: dict | None = None
+        quality: dict[str, float] | None = None
+        if payload.feedback:
+            weights = self._calibration(tuple((f.dish, f.liked) for f in payload.feedback))
+            catalog, calibration = self._apply_calibration(catalog, weights)
+            quality = {
+                dish.name: weights.quality(dish.name)
+                for slot in SEARCH_SLOTS
+                for dish in catalog[slot]
+            }
+            relaxations.append(
+                {
+                    "kind": "preference",
+                    "title": "偏好校准",
+                    "detail": (
+                        f"按 {calibration['n_feedback']} 条反馈更新食材/口味/类别权重："
+                        f"{len(calibration['dropped'])} 道菜权重低于 {DROP_WEIGHT} 已从候选剔除，"
+                        f"其余菜按权重折算成 quality（0–1）并入 GA 适应度（权重 {CALIB_W_QUALITY}）。"
+                        "校准只改偏好，营养口径与硬/软约束判定不变。"
+                    ),
+                    "n_feedback": calibration["n_feedback"],
+                    "n_dropped": len(calibration["dropped"]),
+                }
+            )
 
         # ② 能量区间：数据侧不可达时按阶梯下调搜索下限（报告仍按 1800±10% 判定）
         energy_lower, energy_upper = self.bounds["kcal"]
@@ -454,7 +593,13 @@ class Planner:
                  "flavor": payload.flavor, "matched_days": len(hits)}
             )
 
-        objective = Objective(used_pool, {"cost": 0.4, "fiber": 0.2, "diversity": 0.4}, MAX_USE)
+        objective = Objective(
+            used_pool,
+            {"cost": 0.4, "fiber": 0.2, "diversity": 0.4},
+            MAX_USE,
+            quality=quality,
+            w_quality=CALIB_W_QUALITY,
+        )
         (fitness, best, stats), history = run_ga(
             objective, random.Random(20261218), used_pool, library, small
         )
@@ -491,6 +636,7 @@ class Planner:
             "summary": summary,
             "shopping_list": shopping,
             "excluded": self._excluded_block(elig, relaxed_in),
+            "calibration": calibration,
             "relaxations": relaxations,
             "diagnostics": {
                 "pool_days": len(pool),
@@ -854,6 +1000,23 @@ def health() -> dict:
 @app.post("/plan", summary="生成一周饮食方案")
 def post_plan(payload: ProfileIn) -> dict:
     return get_planner().plan(payload)
+
+
+@app.get("/dishes", summary="候选菜清单（偏好校准反馈用）")
+def get_dishes() -> dict:
+    planner = get_planner()
+    order = {slot: index for index, slot in enumerate(SEARCH_SLOTS)}
+    dishes = [
+        {
+            "name": dish.name,
+            "category": dish.category,
+            "flavor": planner.flavor_of.get(dish.name, ""),
+        }
+        for slot in SEARCH_SLOTS
+        for dish in planner.catalog[slot]
+    ]
+    dishes.sort(key=lambda item: (order[item["category"]], item["name"]))
+    return {"n_dishes": len(dishes), "categories": list(SEARCH_SLOTS), "dishes": dishes}
 
 
 @app.get("/explain/{dish}", summary="单菜解释")

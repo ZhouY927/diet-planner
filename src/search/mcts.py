@@ -12,6 +12,12 @@
   （> 450 mg/份）候选；
 - 奖励取 ``src/constraints/evaluator.py`` 的目标区间：5 项硬约束各给一个"区间距离"得分
   （落在区间内为 1，不足/超标按各自尺度线性衰减），5 项全部达标额外加成，纤维达标作软奖励；
+- **大模型语义先验（可选，默认开启）**：``src/search/llm_prior.py`` 给出每道候选菜与画像的
+  语义契合度（0–1，不含任何营养数值）。它只作两路信号使用——
+  ① **候选剪枝**：契合度低于 ``PRIOR_PRUNE`` 的菜在该坑位候选里剔除（该坑位保留数不少于
+  ``PRIOR_MIN_KEEP`` 时才剪，避免把可行解剪没）；② **先验打分**：模拟回报按
+  ``(1-w)·约束奖励 + w·菜单平均契合度`` 混合（``w = PRIOR_WEIGHT``）。无 key / 调用失败时
+  全部取中性分 0.5，此时剪枝不生效、混合后与纯约束奖励等价（即消融对照），并在 ``note`` 里标注；
 - UCT 选枝（``c`` 可配），每日模拟预算可配，随机源固定种子，结果可复现。
 
 周排期
@@ -23,6 +29,7 @@
 运行（一条命令复现一周结果）::
 
     python src/search/mcts.py --sims 300 --c 1.414 --seed 20261217
+    python src/search/mcts.py --no-llm-prior --out results/mcts_week_no_llm.csv   # 关闭语义先验做消融
 
 输出 ``results/mcts_week.csv``，字段与 ``results/baseline_llm.csv`` 完全一致，便于并排比较。
 """
@@ -45,10 +52,12 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from constraints.evaluator import MENU_7D, MenuEvaluator  # noqa: E402
+from search.llm_prior import DEFAULT_PROFILE, dishes_from_csv, load_prior  # noqa: E402
 
 DEFAULT_DATA_DIR = REPO_ROOT / "data" / "processed"
 DEFAULT_OUT = REPO_ROOT / "results" / "mcts_week.csv"
 DEFAULT_BASELINE = REPO_ROOT / "results" / "baseline_llm.csv"
+DEFAULT_PRIOR_CACHE = REPO_ROOT / ".cache" / "llm_prior.json"
 
 SEARCH_SLOTS = ("早餐", "主食", "加餐", "饮品", "荤菜", "素菜", "汤")
 OUTPUT_SLOTS = ("早餐", "主食", "荤菜", "素菜", "汤", "加餐", "饮品")
@@ -60,6 +69,9 @@ MAX_USE = 3  # 同一道菜一周最多出现次数
 SODIUM_WARN = 1800.0  # 钠预算警戒线：累计超过它就不再接受高钠菜
 HIGH_SODIUM = 450.0  # 每人份钠高于该值视为高钠菜
 EPSILON = 0.2  # 模拟阶段以该概率随机走子，其余走贪心
+PRIOR_WEIGHT = 0.25  # 语义先验在模拟回报里的权重（0 即完全不用先验）
+PRIOR_PRUNE = 0.25  # 语义契合度低于该值的菜在候选剪枝中剔除
+PRIOR_MIN_KEEP = 4  # 每个坑位剪枝后至少保留的候选数（不够就不剪，保住可行性）
 # 各项营养偏离目标区间后的得分衰减尺度（按每人份/天量级取）
 SCALE = {
     "kcal": 540.0,
@@ -163,22 +175,28 @@ class DaySearch:
         max_use: int | None,
         c: float = math.sqrt(2),
         seed: int = 0,
+        prior: dict[str, float] | None = None,
+        prior_weight: float = PRIOR_WEIGHT,
     ) -> None:
         self.reward = reward
         self.bounds = bounds
         self.c = c
         self.rng = random.Random(seed)
         self.n_slots = len(SEARCH_SLOTS)
+        # 语义先验：{菜名: 0–1 契合度}；为空表示关闭（剪枝不生效、回报不加权）
+        self.prior = dict(prior or {})
+        self.prior_weight = prior_weight if self.prior else 0.0
 
-        # 每个坑位的候选池：先按本周使用次数过滤，池子被用空时放宽到全类别
+        # 每个坑位的候选池：先按本周使用次数过滤，池子被用空时放宽到全类别；
+        # 再按语义契合度剪枝（保留数不足 PRIOR_MIN_KEEP 时放弃剪枝，保证可行解不被剪没）
         self.pools: list[list[Dish]] = []
         for slot in SEARCH_SLOTS:
             dishes = catalog[slot]
             if max_use is None:
-                self.pools.append(list(dishes))
+                self.pools.append(self._prune(dishes))
                 continue
             available = [d for d in dishes if usage.get(d.name, 0) < max_use]
-            self.pools.append(available or list(dishes))
+            self.pools.append(self._prune(available or list(dishes)))
 
         # 剩余坑位的营养和上下界/均值，供剪枝与贪心模拟使用
         self.rest_min = [(0.0,) * 6 for _ in range(self.n_slots + 1)]
@@ -200,6 +218,26 @@ class DaySearch:
             self.rest_mean[depth] = tuple(
                 sum(d.vector[i] for d in pool) / len(pool) + prev_mean[i] for i in range(6)
             )
+
+    # ------------------------------------------------------------------ 语义先验
+    def _prune(self, dishes: list[Dish]) -> list[Dish]:
+        """按语义契合度剪枝：低于 PRIOR_PRUNE 的菜剔除，但每个坑位至少保留 PRIOR_MIN_KEEP 道。
+
+        契合度为中性（降级场景）时所有菜都在阈值之上，等价于不剪枝。
+        """
+        if not self.prior:
+            return list(dishes)
+        kept = [d for d in dishes if self.prior.get(d.name, 0.5) >= PRIOR_PRUNE]
+        return kept if len(kept) >= PRIOR_MIN_KEEP else list(dishes)
+
+    def _blend(self, base: float, prior_value: float) -> float:
+        """把约束奖励与语义契合度按权重混合；关闭先验时原样返回约束奖励。"""
+        if self.prior_weight <= 0:
+            return base
+        return (1.0 - self.prior_weight) * base + self.prior_weight * prior_value
+
+    def _prior_of(self, dish: Dish) -> float:
+        return self.prior.get(dish.name, 0.5)
 
     # ------------------------------------------------------------------ 剪枝
     def candidates(self, depth: int, totals: tuple[float, ...]) -> list[Dish]:
@@ -241,6 +279,7 @@ class DaySearch:
         for dish in cands:
             estimate = tuple(totals[i] + dish.vector[i] + rest_mean[i] for i in range(6))
             score, _ = self.reward(estimate)
+            score = self._blend(score, self._prior_of(dish))
             if score > best_score:
                 best, best_score = dish, score
         return best
@@ -260,6 +299,9 @@ class DaySearch:
             menu.append(dish)
             depth += 1
         score, passed = self.reward(totals)
+        if self.prior_weight > 0:
+            # 语义先验只参与「回报排序」，营养数值与达标判定仍全部来自数据表与 evaluator
+            score = self._blend(score, sum(self._prior_of(d) for d in menu) / len(menu))
         return score, passed, menu
 
     def _uct(self, child: _Node) -> float:
@@ -324,13 +366,21 @@ def search_day(
     c: float,
     seed: int,
     max_use: int | None,
+    prior: dict[str, float] | None = None,
+    prior_weight: float = PRIOR_WEIGHT,
 ) -> DayPlan:
     """搜一天；"同菜 ≤ 上限"下拿不到硬约束全达标时，再放宽上限搜一次择优。"""
-    search = DaySearch(catalog, reward, bounds, usage, max_use, c=c, seed=seed)
+    search = DaySearch(
+        catalog, reward, bounds, usage, max_use, c=c, seed=seed,
+        prior=prior, prior_weight=prior_weight,
+    )
     menu, score, passed = search.search(simulations)
 
     if max_use is not None and not passed:
-        alt = DaySearch(catalog, reward, bounds, usage, None, c=c, seed=seed + 1)
+        alt = DaySearch(
+            catalog, reward, bounds, usage, None, c=c, seed=seed + 1,
+            prior=prior, prior_weight=prior_weight,
+        )
         alt_menu, alt_score, alt_passed = alt.search(simulations)
         if alt_passed:
             menu, score, passed = alt_menu, alt_score, alt_passed
@@ -351,12 +401,15 @@ def search_week(
     c: float,
     seed: int,
     max_use: int | None,
+    prior: dict[str, float] | None = None,
+    prior_weight: float = PRIOR_WEIGHT,
 ) -> list[DayPlan]:
     usage: dict[str, int] = {}
     plans: list[DayPlan] = []
     for day in range(1, days + 1):
         plan = search_day(
-            catalog, reward, bounds, usage, day, simulations, c, seed + day * 1000, max_use
+            catalog, reward, bounds, usage, day, simulations, c, seed + day * 1000, max_use,
+            prior=prior, prior_weight=prior_weight,
         )
         for name in plan.dishes:
             usage[name] = usage.get(name, 0) + 1
@@ -502,6 +555,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--c", type=float, default=round(math.sqrt(2), 3), help="UCT 探索常数")
     parser.add_argument("--seed", type=int, default=20261217)
     parser.add_argument("--max-use", type=int, default=MAX_USE, help="同一道菜一周最多出现次数")
+    parser.add_argument("--llm-prior", action=argparse.BooleanOptionalAction, default=True,
+                        help="启用大模型语义先验（默认开启；--no-llm-prior 作消融对照）")
+    parser.add_argument("--llm-prior-weight", type=float, default=PRIOR_WEIGHT,
+                        help=f"语义分在模拟回报里的权重（默认 {PRIOR_WEIGHT}）")
+    parser.add_argument("--llm-cache", type=Path, default=DEFAULT_PRIOR_CACHE,
+                        help="语义先验本地缓存（按画像哈希，不入库）")
+    parser.add_argument("--profile-text", default=DEFAULT_PROFILE,
+                        help="传给语义先验的画像描述（同时作为缓存键的一部分）")
     return parser
 
 
@@ -519,11 +580,31 @@ def main(argv: list[str] | None = None) -> int:
     ))
     print(f"UCT c={args.c}，每日模拟 {args.sims} 次，seed={args.seed}，同菜上限 {args.max_use} 次/周")
 
+    # 语义先验：只给 0–1 契合度与理由；关闭/无 key/调用失败时退化为中性分，主流程照常
+    prior_result = load_prior(
+        args.profile_text,
+        dishes_from_csv(args.data_dir),
+        enabled=args.llm_prior,
+        cache_path=args.llm_cache,
+    )
+    prior_map = prior_result.as_float_dict() or None
+    weight = args.llm_prior_weight if prior_map else 0.0
+    print(prior_result.summary())
+    if prior_map:
+        levels = sorted(prior_map.items(), key=lambda kv: (-kv[1], kv[0]))
+        print("  契合度最高: " + "、".join(f"{n} {s:.2f}" for n, s in levels[:4]))
+        print("  契合度最低: " + "、".join(f"{n} {s:.2f}" for n, s in levels[-3:]))
+        lows = [name for name, score in levels if score < PRIOR_PRUNE]
+        print(f"  候选剪枝：{len(lows)} 道契合度 < {PRIOR_PRUNE} 的菜在该坑位候选里剔除"
+              f"（每坑位至少保留 {PRIOR_MIN_KEEP} 道），先验权重 w={weight}")
+
     plans = search_week(
-        catalog, reward, bounds, args.days, args.sims, args.c, args.seed, args.max_use
+        catalog, reward, bounds, args.days, args.sims, args.c, args.seed, args.max_use,
+        prior=prior_map, prior_weight=weight,
     )
     note = (
         f"MCTS 搜索（sims={args.sims}, c={args.c}, seed={args.seed}, max_use={args.max_use}）"
+        f"；{prior_result.summary()}"
     )
     rows = score_plans(evaluator, plans, note)
     print_report(rows, plans, args.max_use)

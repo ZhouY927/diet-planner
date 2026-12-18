@@ -15,20 +15,38 @@ NutriPlan 是一个"基于营养知识图谱与混合搜索的约束饮食规划
 ```
 diet-planner/
 ├── data/
-│   ├── raw/            # 原始数据（食物营养表、菜谱、图谱原始三元组等），不入库
-│   └── processed/      # 清洗、对齐后的中间数据，不入库
+│   ├── raw/            # 原始数据（USDA FDC 两个官方 zip），不入库，可用 extract_raw.py 重建解压目录
+│   ├── reference/      # 数据侧脚本与说明：build_dataset.py / validate_dataset.py / validation_report.txt / README
+│   └── processed/      # 清洗、对齐后的五个冻结 CSV（入库，任何环节不得改写）
 ├── src/
 │   ├── kg/             # 营养知识图谱：本体设计、三元组抽取、图谱构建与存储
 │   ├── retrieval/      # 混合检索：关键词检索、向量检索与融合排序
-│   ├── search/         # 搜索与优化：群智能/启发式算法求解饮食组合
+│   ├── search/         # 搜索与优化：MCTS / GA / 大模型语义先验 / 偏好校准
 │   ├── constraints/    # 约束建模与校验：营养、热量、禁忌、偏好等约束
 │   └── app/            # 应用层：自然语言交互界面与服务入口
 ├── experiments/
 │   └── configs/        # 实验配置文件
-├── results/            # 实验结果与评估输出，不入库
+├── results/            # 实验结果与评估输出（三方对比 CSV 入库，报告不入库）
 ├── docs/               # 设计文档、论文相关材料
 └── tests/              # 单元测试与集成测试
 ```
+
+## 数据与复现
+
+项目自包含，不依赖任何仓库外目录：
+
+- `data/processed/` 的五个 CSV 是**已冻结的派生数据**，入库、只读；
+- `data/reference/` 是该数据的完整复现材料（`build_dataset.py`、`validate_dataset.py`、数据说明 README）；
+- `data/raw/` 放 USDA FoodData Central 的两个官方 zip（不入库）。
+
+```bash
+python data/reference/extract_raw.py       # data/raw/*.zip → data/raw/<包名>/（原始 CSV）
+python data/reference/build_dataset.py     # 原始 CSV → data/processed/ 五个业务 CSV
+python data/reference/validate_dataset.py  # 校验并重写 data/reference/validation_report.txt
+```
+
+`python src/constraints/evaluator.py --check` 会用仓库内这份 `validate_dataset.py` 副本做数值对照，
+不访问仓库外的任何路径。
 
 ## 运行方式
 
@@ -51,11 +69,65 @@ uvicorn src.app.main:app --reload
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/plan` | 入参画像（性别、年龄、活动水平、健康状况多选、过敏/忌口、每日预算、偏好口味），返回七天菜单（每天 7 坑位）、每日营养与达标判定、周汇总、购物清单、每道菜的理由与证据路径、被排除的候选及原因 |
+| POST | `/plan` | 入参画像（性别、年龄、活动水平、健康状况多选、过敏/忌口、每日预算、偏好口味、**偏好反馈 5–10 条**），返回七天菜单（每天 7 坑位）、每日营养与达标判定、周汇总、购物清单、每道菜的理由与证据路径、被排除的候选及原因、偏好校准结果 |
 | GET | `/explain/{dish}?profile=...` | 单菜解释，`profile` 传画像 JSON 或预设名（`高血压` / `素食` / `减脂` / `hypertension` …） |
+| GET | `/dishes` | 候选菜清单（菜名/类别/口味），供前端「口味反馈校准」下拉使用 |
 | GET | `/health` | 健康检查（数据装载情况、约束目标、缓存命中） |
 
 启动后进程内会缓存典型画像结果并后台预热三个预设，单次 `/plan` 一般在 3 秒内返回。
+
+## 大模型语义引导（可开关）
+
+`src/search/llm_prior.py` 用 `.env` 里配置的 OpenAI 兼容模型（默认 DeepSeek）给候选菜打
+0–1 的语义契合度并附一句理由，结果按「模型 + 画像 + 候选菜集合」缓存在 `.cache/llm_prior.json`，
+同一画像重复求解不再调用模型。
+
+- **只输出语义分与理由**：提示词禁止模型给出营养数值，返回后再擦除「数字 + 单位」；
+  营养数值与达标判定仍全部来自 `data/processed` 与 `src/constraints/evaluator.py`；
+- **两路信号**：MCTS / GA 用它做候选剪枝（契合度 < 0.25 的菜在坑位候选里剔除，坑位至少留 4 道）
+  与先验打分（模拟回报按 `0.75×约束奖励 + 0.25×契合度` 混合；GA 适应度另有 `--w-prior`）；
+- **降级**：无 key、网络失败、回复非法时全部取中性分 0.5 并在 `note` 里标注，主流程不受影响；
+- **消融**：`--no-llm-prior` 完全关闭语义信号。
+
+```bash
+python src/search/llm_prior.py                              # 查看某画像下的契合度
+python src/search/mcts.py --sims 300                        # 默认开启语义先验
+python src/search/mcts.py --no-llm-prior --out /tmp/mcts_no_llm.csv
+python src/search/ga.py                                     # 整周 GA（默认开启）
+python src/search/ga.py --no-llm-prior --out /tmp/ga_no_llm.csv
+```
+
+## 小样本偏好校准
+
+`src/search/calibrate.py` 把 5–10 条「想吃 / 不想吃」反馈折算成食材、口味、类别权重
+（乘性更新，单维截断在 [0.2, 2.0]）：
+
+- 不想吃的菜权重 ≈ 0.2，低于剔除线 0.35 → `/plan` 直接从候选里去掉；
+- 同口味 / 同类别 / 共用食材的菜权重 ≈ 0.55–0.8 → 保留但显著降权，并作为 `quality` 项
+  （权重 0.35）并入 GA 适应度；
+- 想吃的一侧权重 > 1，同等营养/成本下优先选中。
+
+```bash
+python src/search/calibrate.py --demo        # 校准前后一周推荐对比（会写 results/calibration_demo.txt）
+python src/search/calibrate.py --demo --no-plan   # 只看权重变化
+```
+
+前端「口味反馈校准」卡片可直接添加反馈：选菜 → 想吃/不想吃 → 添加，收集 5–10 条后点
+「生成一周方案」即带上校准；把反馈删空再生成一次，可对比校准前后菜单的变化。
+
+配置模板见 `.env.example`（不含真实密钥；`.env` 不入库）。
+
+## 实验产物（results/）
+
+| 文件 | 说明 |
+| --- | --- |
+| `baseline_llm.csv` | 纯大模型基线（未接真实模型时为占位基线）逐日指标 |
+| `mcts_week.csv` / `mcts_week_no_llm.csv` | MCTS 开启 / 关闭语义先验的逐日结果 |
+| `ga_week.csv` / `ga_week_no_llm.csv` | GA 开启 / 关闭语义先验的逐日结果 |
+| `llm_ablation.txt` | 上述四种组合的并排对比、逐项差异与菜单差异，附复现命令 |
+| `calibration_demo.txt` | 5 条反馈校准前后的一周菜单差异 |
+
+`results/ga_report.txt`（GA 三方对比报告）与 `results/app_report.txt`（系统层自测记录）是本地运行输出，不入库。
 
 ## 开发环境
 

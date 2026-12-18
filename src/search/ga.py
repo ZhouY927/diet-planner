@@ -13,15 +13,21 @@
   （可优化项满分只有 1 分，所以门槛没过一定排在全达标个体之后）；可优化项三块：
   周成本（越低越好，按池内成本的上下界归一到 [0, 1]）、纤维达标天数（占一周比例）、
   多样性（去重菜品比例与去重食材比例的平均），权重用 ``--w-cost/--w-fiber/--w-diversity`` 配；
+  另有一路可选的 ``quality`` 信号（默认权重 0）：语义先验分或偏好校准权重，按
+  ``--w-prior`` 并入适应度，关闭时完全不参与计算；
 - **交叉**：整天交换（随机选 1–6 个位置，单点即两段、多点即多段）；子代若破坏同菜上限，
   退回父代；
 - **变异**：50% 整天替换，50% 单道菜同类替换（从池内日菜单的同一坑位换入），
   两种都只在「同菜 ≤ 上限」成立时接受；
 - **精英保留**；随机源固定种子，一条命令可复现。
+- **大模型语义先验（可选，默认开启）**：与 ``src/search/mcts.py`` 同一份先验——建池阶段
+  既用契合度剪枝候选、又把契合度混进模拟回报，GA 阶段再用 ``--w-prior`` 把周菜单的平均
+  契合度并入适应度。无 key / 调用失败时全部取中性分 0.5，行为与 ``--no-llm-prior`` 等价。
 
 运行（一条命令复现一周结果）::
 
     python src/search/ga.py
+    python src/search/ga.py --no-llm-prior --out results/ga_week_no_llm.csv     # 消融对照
 
 输出 ``results/ga_week.csv``（字段与 ``results/mcts_week.csv`` 完全一致，共用
 ``mcts.CSV_COLUMNS``）与 ``results/ga_report.txt``（LLM 基线 / MCTS / GA 三方对比、
@@ -47,12 +53,14 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from constraints.evaluator import MIN_COVERAGE, MenuEvaluator  # noqa: E402
+from search.llm_prior import DEFAULT_PROFILE, dishes_from_csv, load_prior  # noqa: E402
 from search.mcts import (  # noqa: E402
     CSV_COLUMNS,
     FIELDS,
     HARD_FIELDS,
     MAX_USE,
     OUTPUT_SLOTS,
+    PRIOR_WEIGHT,
     SEARCH_SLOTS,
     DayPlan,
     DaySearch,
@@ -69,6 +77,7 @@ DEFAULT_OUT = REPO_ROOT / "results" / "ga_week.csv"
 DEFAULT_REPORT = REPO_ROOT / "results" / "ga_report.txt"
 DEFAULT_BASELINE = REPO_ROOT / "results" / "baseline_llm.csv"
 DEFAULT_MCTS = REPO_ROOT / "results" / "mcts_week.csv"
+DEFAULT_PRIOR_CACHE = REPO_ROOT / ".cache" / "llm_prior.json"
 
 DAYS = 7  # 一周天数，也是基因长度
 SLOTS = len(SEARCH_SLOTS)  # 每天坑位数
@@ -165,11 +174,14 @@ def build_day_pool(
     bounds: dict[str, tuple[float | None, float | None]],
     args: argparse.Namespace,
     hard_check: Callable[[tuple[str, ...]], bool] | None = None,
+    prior: dict[str, float] | None = None,
+    prior_weight: float = PRIOR_WEIGHT,
 ) -> tuple[list[DayMenu], dict]:
     """建日菜单池：MCTS 周搜索保证存在「同菜 ≤ 上限」的 7 天组合，独立日搜索补足并补纤维达标日。
 
     ``hard_check`` 可选，用于替换默认的 evaluator 硬约束复评（应用层在画像口径下放宽能量区间时
     传入，按 ``library`` 的区间判定）；不传则保持「按 evaluator 复评」的原有行为。
+    ``prior`` 为语义先验 {菜名: 0–1}，只影响候选剪枝与模拟回报的排序，不参与任何营养判定。
     """
     name_to_dish = {dish.name: dish for dishes in catalog.values() for dish in dishes}
     pool: list[DayMenu] = []
@@ -203,6 +215,7 @@ def build_day_pool(
         plans = search_week(
             catalog, reward, bounds, DAYS, args.pool_sims, args.c,
             args.seed + week * WEEK_SEED_STEP, args.max_use,
+            prior=prior, prior_weight=prior_weight,
         )
         stats["weeks"] += 1
         usage: Counter[str] = Counter(name for plan in plans for name in plan.dishes)
@@ -219,7 +232,10 @@ def build_day_pool(
         if full and fiber_days >= args.pool_fiber_days:
             break
         stats["seed_tries"] += 1
-        search = DaySearch(catalog, reward, bounds, {}, None, c=args.c, seed=args.seed + offset)
+        search = DaySearch(
+            catalog, reward, bounds, {}, None, c=args.c, seed=args.seed + offset,
+            prior=prior, prior_weight=prior_weight,
+        )
         menu, _score, _passed = search.search(args.pool_sims)
         by_slot = {dish.category: dish for dish in menu}
         if len(by_slot) != SLOTS:
@@ -272,9 +288,20 @@ class WeekStats:
 
 
 class Objective:
-    """适应度：三项可优化指标的加权和减去硬约束/同菜上限惩罚。"""
+    """适应度：三项可优化指标的加权和减去硬约束/同菜上限惩罚。
 
-    def __init__(self, pool: list[DayMenu], weights: dict[str, float], max_use: int) -> None:
+    ``quality`` 是可选的一路外部信号（语义先验分或偏好校准权重，取值 0–1，1 最好），
+    按 ``w_quality`` 与三项指标做线性混合；默认 0，即完全不参与计算。
+    """
+
+    def __init__(
+        self,
+        pool: list[DayMenu],
+        weights: dict[str, float],
+        max_use: int,
+        quality: dict[str, float] | None = None,
+        w_quality: float = 0.0,
+    ) -> None:
         total = sum(weights.values())
         if total <= 0:
             raise ValueError("权重之和必须为正")
@@ -282,6 +309,8 @@ class Objective:
         self.w_fiber = weights["fiber"] / total
         self.w_diversity = weights["diversity"] / total
         self.max_use = max_use
+        self.quality = dict(quality or {})
+        self.w_quality = min(1.0, max(0.0, w_quality)) if self.quality else 0.0
         # 周成本归一化用的上下界：池内最贵/最便宜日菜单各买一周
         self.max_cost = DAYS * max(day.cost for day in pool)
         self.min_cost = DAYS * min(day.cost for day in pool)
@@ -308,18 +337,25 @@ class Objective:
         )
 
     def score(self, stats: WeekStats) -> float:
-        """三项可优化指标归一到 [0, 1] 后加权。"""
+        """三项可优化指标归一到 [0, 1] 后加权；有 ``quality`` 时再按权重混合。"""
         span = self.max_cost - self.min_cost
         cost_score = 1.0 if span <= 1e-9 else (self.max_cost - stats.cost_total) / span
         fiber_score = stats.fiber_days / DAYS
         dish_score = stats.unique_dishes / (DAYS * SLOTS)
         ingredient_score = stats.unique_ingredients / max(1, stats.ingredient_slots)
         diversity = (dish_score + ingredient_score) / 2.0
-        return (
+        base = (
             self.w_cost * cost_score
             + self.w_fiber * fiber_score
             + self.w_diversity * diversity
         )
+        if self.w_quality <= 0:
+            return base
+        slots = sum(stats.dish_usage.values())
+        mean_quality = sum(
+            count * self.quality.get(name, 0.5) for name, count in stats.dish_usage.items()
+        ) / max(1, slots)
+        return (1.0 - self.w_quality) * base + self.w_quality * mean_quality
 
     def evaluate(self, genome: Genome) -> tuple[float, WeekStats]:
         stats = self.stats(genome)
@@ -813,6 +849,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--w-fiber", type=float, default=0.2,
                         help="纤维权重：纤维达标日被同菜上限牵制（默认最多 3 天），0.2 已足以顶到上限")
     parser.add_argument("--w-diversity", type=float, default=0.4)
+    parser.add_argument("--llm-prior", action=argparse.BooleanOptionalAction, default=True,
+                        help="启用大模型语义先验（默认开启；--no-llm-prior 作消融对照）")
+    parser.add_argument("--llm-prior-weight", type=float, default=PRIOR_WEIGHT,
+                        help=f"建池阶段语义分在模拟回报里的权重（默认 {PRIOR_WEIGHT}）")
+    parser.add_argument("--w-prior", type=float, default=0.15,
+                        help="语义契合度并入 GA 适应度的权重（默认 0.15；先验关闭时自动置 0）")
+    parser.add_argument("--llm-cache", type=Path, default=DEFAULT_PRIOR_CACHE,
+                        help="语义先验本地缓存（按画像哈希，不入库）")
+    parser.add_argument("--profile-text", default=DEFAULT_PROFILE,
+                        help="传给语义先验的画像描述（同时作为缓存键的一部分）")
     return parser
 
 
@@ -834,7 +880,25 @@ def main(argv: list[str] | None = None) -> int:
            f"（整天交换），变异 {args.mutation}（整天替换 / 单菜同类替换），精英 {args.elite}，"
            f"同菜上限 {args.max_use} 次/周，seed={args.seed}")
 
-    pool, pool_stats = build_day_pool(library, evaluator, catalog, reward, bounds, args)
+    # 语义先验：只作候选剪枝与排序信号；关闭/无 key/失败时退化为中性分，营养判定仍走 evaluator
+    prior_result = load_prior(
+        args.profile_text,
+        dishes_from_csv(args.data_dir),
+        enabled=args.llm_prior,
+        cache_path=args.llm_cache,
+    )
+    prior_map = prior_result.as_float_dict() or None
+    prior_weight = args.llm_prior_weight if prior_map else 0.0
+    w_prior = args.w_prior if prior_map else 0.0
+    report(prior_result.summary())
+    report(f"  先验用法: 建池阶段 候选剪枝 + 模拟回报权重 w={prior_weight}；"
+           f"GA 适应度 weight={w_prior}")
+    report()
+
+    pool, pool_stats = build_day_pool(
+        library, evaluator, catalog, reward, bounds, args,
+        prior=prior_map, prior_weight=prior_weight,
+    )
     if not pool:
         raise SystemExit("日菜单池为空：MCTS 未生成任何通过硬约束复评的日菜单")
     costs = [day.cost for day in pool]
@@ -849,7 +913,7 @@ def main(argv: list[str] | None = None) -> int:
     report()
 
     weights = {"cost": args.w_cost, "fiber": args.w_fiber, "diversity": args.w_diversity}
-    objective = Objective(pool, weights, args.max_use)
+    objective = Objective(pool, weights, args.max_use, quality=prior_map, w_quality=w_prior)
     rng = random.Random(args.seed)
     (fitness, best, stats), history = run_ga(objective, rng, pool, library, args)
     report(f"GA 收敛: 第 1 代最优适应度 {history[0]:.4f} → 第 {len(history)} 代 {history[-1]:.4f}"
@@ -861,6 +925,7 @@ def main(argv: list[str] | None = None) -> int:
         f"GA 整周优化（pop={args.population}, gen={args.generations}, seed={args.seed}, "
         f"w_cost={objective.w_cost:.2f}, w_fiber={objective.w_fiber:.2f}, "
         f"w_div={objective.w_diversity:.2f}, max_use={args.max_use}, pool={len(pool)}）"
+        f"；{prior_result.summary()}"
     )
     # score_plans 只读取 DayPlan 的 day/dishes/over_cap，score 字段不参与输出
     plans = [

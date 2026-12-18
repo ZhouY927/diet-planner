@@ -5,7 +5,7 @@
 
 ## 1. 数据来源与冻结约定
 
-五个 CSV 由 `期末报告/data/build_dataset.py` 从 USDA FoodData Central 原始数据生成，
+五个 CSV 由 `data/reference/build_dataset.py` 从 USDA FoodData Central 原始数据生成，
 属**已冻结的派生数据**：
 
 | 文件 | 内容 |

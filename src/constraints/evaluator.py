@@ -1,4 +1,4 @@
-"""约束评估器：把数据侧 ``期末报告/data/validate_dataset.py`` 的判定逻辑迁入项目。
+"""约束评估器：把数据侧 ``data/reference/validate_dataset.py`` 的判定逻辑迁入项目。
 
 口径（与数据侧脚本一致，换算规则见 ``docs/schema.md`` §4）：
 
@@ -12,9 +12,9 @@
 运行（仓库根目录或任意目录均可）::
 
     python src/constraints/evaluator.py            # 打印数据侧报告里那份 7 天菜单的每日评估表
-    python src/constraints/evaluator.py --check    # 与 validate_dataset.py 做数值对照检查
+    python src/constraints/evaluator.py --check    # 与 data/reference/validate_dataset.py 做数值对照检查
 
-数据侧脚本只读；``--check`` 会现场运行它（同一随机种子、结果确定性，输出报告内容不变）。
+数据侧脚本只读；``--check`` 会现场运行仓库内这份副本（同一随机种子、结果确定性，输出报告内容不变）。
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from kg.loader import NUTRIENTS  # noqa: E402  与图谱共用同一份营养列
 
 REPO_ROOT = SRC_DIR.parent
 DEFAULT_DATA_DIR = REPO_ROOT / "data" / "processed"
-DEFAULT_DATA_SIDE_SCRIPT = Path(r"D:\软工\大三上\人工智能\期末报告\data\validate_dataset.py")
+DEFAULT_DATA_SIDE_SCRIPT = REPO_ROOT / "data" / "reference" / "validate_dataset.py"
 
 FIELDS = list(NUTRIENTS)  # 24 项营养列，顺序与数据侧 FIELDS 一致
 HARD_NUTRIENTS = ("能量", "蛋白质", "钠", "钙", "铁")
