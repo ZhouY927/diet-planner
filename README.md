@@ -127,7 +127,7 @@ python experiments/hallucination.py --dump-prompts         # 只看提示词，�
 python experiments/hallucination.py --refresh              # 忽略缓存强制重跑
 ```
 
-结果按「提示词版本 + 模型 + 温度 + 条件 + 菜品 + 营养素」缓存在 `.cache/hallucination.json`，
+结果按「提示词内容哈希 + 模型 + 温度 + 条件 + 菜品 + 营养素」缓存在 `.cache/hallucination.json`，
 重复运行不再付费（报告会区分「本次新调用」与「缓存命中」）；成本按 `.env` 的
 `LLM_PRICE_INPUT_PER_M` / `LLM_PRICE_OUTPUT_PER_M`（元/百万 token，默认 2.0 / 8.0）估算。
 

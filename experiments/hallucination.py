@@ -28,7 +28,7 @@
 工程约定
 --------
 - **重试**：仅对传输层与接口错误重试（429 更长退避），解析失败不重试——那正是要测的东西；
-- **缓存**：按「提示词版本 + 模型 + 温度 + 条件 + 菜品 + 营养素」哈希缓存在
+- **缓存**：按「提示词内容哈希 + 模型 + 温度 + 条件 + 菜品 + 营养素」哈希缓存在
   ``.cache/hallucination.json``（不入库），重复运行不再付费，``--refresh`` 强制重跑；
 - **成本**：从接口返回的 ``usage`` 累计 token，按 ``.env`` 的 ``LLM_PRICE_INPUT_PER_M`` /
   ``LLM_PRICE_OUTPUT_PER_M``（元/百万 token）估算，写入报告。
@@ -78,7 +78,6 @@ DEFAULT_REPORT = REPO_ROOT / "results" / "hallucination_report.txt"
 DEFAULT_CACHE = REPO_ROOT / ".cache" / "hallucination.json"
 ENV_FILE = REPO_ROOT / ".env"
 
-PROMPT_VERSION = "v3"  # 提示词改动时递增，使缓存随提示词变化自然失效
 MIN_COVERAGE = 95.0  # 与 constraints/evaluator.py 的信任阈值一致
 DEFAULT_NUTRIENTS = ("kcal", "protein_g", "sodium_mg", "calcium_mg", "iron_mg", "fiber_g")
 CONDITIONS = ("A", "B", "C")
@@ -375,10 +374,16 @@ def _chat(config: ModelConfig, messages: list[dict], retries: int = 4) -> tuple[
 
 
 # ---------------------------------------------------------------------- 缓存
+def prompt_fingerprint(cell: Cell, condition: str) -> str:
+    """提示词内容的 sha256 前 8 位：提示词一改，缓存键随之改变，旧条目自然不命中。"""
+    text = json.dumps(build_messages(cell, condition), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
 def cache_key(model: str, cell: Cell, condition: str, temperature: float) -> str:
     payload = json.dumps(
         {
-            "prompt": PROMPT_VERSION,
+            "prompt": prompt_fingerprint(cell, condition),
             "model": model,
             "temperature": temperature,
             "condition": condition,
@@ -813,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
         "数值幻觉实验报告（NutriPlan）",
         "=" * 78,
         f"生成时间: {datetime.now().isoformat(timespec='seconds')}   运行号: {run_id}",
-        f"模型: {config.provider}/{config.model}（温度 {args.temperature}，提示词版本 {PROMPT_VERSION}）",
+        f"模型: {config.provider}/{config.model}（温度 {args.temperature}）",
         f"数据: {args.data_dir}（每人份口径，覆盖率 ≥{MIN_COVERAGE:.0f}%，真值 >0）",
         f"抽样: N={len(sample)}，seed={args.seed}，营养素={', '.join(NUTRIENTS[n][0] for n in nutrients)}",
         f"成本: 本次新调用 {stats['new_calls']} 次（缓存命中 {stats['cache_hits']} 次），"
