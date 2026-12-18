@@ -28,11 +28,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
 import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -46,7 +44,15 @@ if str(SRC_DIR) not in sys.path:
 
 DEFAULT_DATA_DIR = REPO_ROOT / "data" / "processed"
 DEFAULT_CACHE = REPO_ROOT / ".cache" / "llm_prior.json"
-ENV_FILE = REPO_ROOT / ".env"
+
+# 配置解析、HTTP 调用与 JSON 抽取与 experiments/baseline_llm.py 共用一份实现
+from common.llm import (  # noqa: E402
+    ENV_FILE,
+    ModelCallError,
+    call_model as _call_model,
+    extract_json,
+    load_settings,
+)
 
 NEUTRAL_SCORE = 0.5  # 降级时所有菜取中性分，等价于「不给先验」
 DEFAULT_PROFILE = "轻体力活动成年女性，每日能量目标 1800 kcal，无过敏，荤素不限，预算 30 元/天，口味不限"
@@ -87,32 +93,14 @@ class PriorResult:
 
 
 # ---------------------------------------------------------------------- 配置与缓存
-def read_env(path: Path = ENV_FILE) -> dict[str, str]:
-    """读取极简 KEY=VALUE 形式的 .env（不引入额外依赖，.env 不入库）。"""
-    if not path.exists():
-        return {}
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
 def model_config(env_path: Path = ENV_FILE) -> dict[str, str]:
     """合并 .env 与同名环境变量（环境变量优先），返回调用所需的四个字段。"""
-    env = read_env(env_path)
-
-    def pick(key: str, default: str = "") -> str:
-        return str(os.environ.get(key, env.get(key, default))).strip()
-
+    settings = load_settings(env_path)
     return {
-        "base_url": pick("LLM_BASE_URL", "https://api.deepseek.com/v1"),
-        "model": pick("LLM_MODEL", "deepseek-chat"),
-        "api_key": pick("LLM_API_KEY"),
-        "timeout": pick("LLM_TIMEOUT", "120") or "120",
+        "base_url": settings["base_url"],
+        "model": settings["model"],
+        "api_key": settings["api_key"],
+        "timeout": str(settings["timeout"]),
     }
 
 
@@ -166,28 +154,14 @@ def build_messages(profile: str, dishes: list[tuple[str, str, str]]) -> list[dic
 
 def call_model(config: dict[str, str], messages: list[dict], temperature: float = 0.0) -> str:
     """调用 OpenAI 兼容的 /chat/completions 接口，返回首条回复文本。"""
-    url = config["base_url"].rstrip("/") + "/chat/completions"
-    payload = {"model": config["model"], "messages": messages, "temperature": temperature}
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {config['api_key']}",
-        },
-        method="POST",
+    return _call_model(
+        config["base_url"],
+        config["model"],
+        config["api_key"],
+        messages,
+        temperature=temperature,
+        timeout=float(config.get("timeout") or 120),
     )
-    with urllib.request.urlopen(request, timeout=float(config["timeout"])) as response:
-        body = json.loads(response.read().decode("utf-8"))
-    return body["choices"][0]["message"]["content"]
-
-
-def extract_json(text: str) -> dict:
-    """从模型回复里取出 JSON（容忍 ```json 代码块或前后多余文字）。"""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError(f"回复中找不到 JSON：{text[:200]!r}")
-    return json.loads(text[start : end + 1])
 
 
 def _sanitize_reason(text: str) -> tuple[str, bool]:
@@ -268,8 +242,15 @@ def load_prior(
         scores, stripped = normalize_scores(extract_json(reply), dishes)
         if not scores:
             raise ValueError("模型未返回任何合法候选菜")
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, KeyError,
-            ValueError, json.JSONDecodeError) as exc:  # 网络/协议/格式问题一律降级
+    except (
+        urllib.error.URLError,
+        ModelCallError,
+        TimeoutError,
+        OSError,
+        KeyError,
+        ValueError,
+        json.JSONDecodeError,
+    ) as exc:  # 网络/协议/格式问题一律降级
         return PriorResult(
             scores={},
             enabled=True,

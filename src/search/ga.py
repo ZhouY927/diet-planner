@@ -19,6 +19,10 @@
   退回父代；
 - **变异**：50% 整天替换，50% 单道菜同类替换（从池内日菜单的同一坑位换入），
   两种都只在「同菜 ≤ 上限」成立时接受；
+- **同菜上限是硬约束**：初始种群先修复到达标，子代越线即退回父代，返回前再从种群里挑一份
+  达标个体；池子过于集中（某坑位只有 1–2 道菜可选）时，先用「整天替换 → 单菜同类替换」修复，
+  仍不行再从「池内 + 该坑位全部候选」扩展出的日菜单宇宙里重搜一份合法周。
+  只有当每个坑位的可用菜不足 ⌈7 / 上限⌉ 道（数学上不可能）时，才按最小重复出方案并如实报告。
 - **精英保留**；随机源固定种子，一条命令可复现。
 - **大模型语义先验（可选，默认开启）**：与 ``src/search/mcts.py`` 同一份先验——建池阶段
   既用契合度剪枝候选、又把契合度混进模拟回报，GA 阶段再用 ``--w-prior`` 把周菜单的平均
@@ -371,6 +375,116 @@ def cap_ok(days: tuple[DayMenu, ...], max_use: int) -> bool:
     return all(count <= max_use for count in usage.values())
 
 
+def cap_excess(days: tuple[DayMenu, ...], max_use: int) -> int:
+    """一周内「同菜超出上限」的次数合计（0 表示满足硬约束）。"""
+    usage: Counter[str] = Counter()
+    for day in days:
+        usage.update(dish.name for dish in day.dishes)
+    return sum(max(0, count - max_use) for count in usage.values())
+
+
+def repair_cap(
+    rng: random.Random,
+    days: tuple[DayMenu, ...],
+    pool: list[DayMenu],
+    library: DayLibrary,
+    max_use: int,
+    attempts: int = 400,
+) -> Genome | None:
+    """把越线的一周修到「同菜 ≤ 上限」：先整天替换，再单道同类替换。
+
+    每次只做「能让超额次数严格下降」的替换，因此不会在两种状态间来回震荡；
+    修不动（例如池里所有日菜单都含同一道菜）时返回 ``None``，由调用方决定如何降级。
+    """
+    current = list(days)
+    for _ in range(attempts):
+        usage: Counter[str] = Counter(name for day in current for name in day.names)
+        over = sorted(
+            (name for name, count in usage.items() if count > max_use),
+            key=lambda name: (-usage[name], name),
+        )
+        if not over:
+            return Genome(tuple(current))
+        target = over[0]
+        base_excess = cap_excess(tuple(current), max_use)
+        positions = [index for index, day in enumerate(current) if target in day.names]
+        rng.shuffle(positions)
+        improved = False
+
+        # ① 整天替换：换成一份不含越线菜的池内日菜单
+        for index in positions:
+            options = [day for day in pool if target not in day.names]
+            rng.shuffle(options)
+            for option in options:
+                trial = current[:index] + [option] + current[index + 1:]
+                if cap_excess(tuple(trial), max_use) < base_excess:
+                    current = trial
+                    improved = True
+                    break
+            if improved:
+                break
+        if improved:
+            continue
+
+        # ② 单道同类替换：只换掉越线那一天里的这道菜，保持硬约束
+        for index in positions:
+            day = current[index]
+            for slot, dish in enumerate(day.dishes):
+                if dish.name != target:
+                    continue
+                options = [item.dishes[slot] for item in pool if item.dishes[slot].name != target]
+                rng.shuffle(options)
+                for option in options:
+                    rebuilt = library.build(day.dishes[:slot] + (option,) + day.dishes[slot + 1:])
+                    if not rebuilt.hard_passed:
+                        continue
+                    trial = current[:index] + [rebuilt] + current[index + 1:]
+                    if cap_excess(tuple(trial), max_use) < base_excess:
+                        current = trial
+                        improved = True
+                        break
+                if improved:
+                    break
+            if improved:
+                break
+        if not improved:
+            return None
+    return None
+
+
+def expand_pool(
+    pool: list[DayMenu],
+    library: DayLibrary,
+    catalog: dict[str, list[Dish]] | None = None,
+) -> list[DayMenu]:
+    """把池内日菜单按「同坑位换一道同类菜」扩展成候选宇宙。
+
+    换的菜优先取池内出现过的，``catalog`` 给出时再补上该坑位的全部候选，
+    用于池子过于集中（同一道菜出现在绝大多数日菜单里、某个坑位只有 1–2 道菜可选）、
+    池内根本凑不出「同菜 ≤ 上限」的 7 天组合时的兜底。
+    """
+    slot_dishes: dict[int, dict[str, Dish]] = {}
+    for slot, slot_name in enumerate(SEARCH_SLOTS):
+        options = slot_dishes.setdefault(slot, {})
+        for dish in (catalog or {}).get(slot_name, []):
+            options.setdefault(dish.name, dish)
+        for day in pool:
+            options.setdefault(day.dishes[slot].name, day.dishes[slot])
+    universe = list(pool)
+    seen = {day.names for day in pool}
+    for day in pool:
+        for slot, options in slot_dishes.items():
+            for option in options.values():
+                if day.dishes[slot].name == option.name:
+                    continue
+                rebuilt = library.build(day.dishes[:slot] + (option,) + day.dishes[slot + 1:])
+                if not rebuilt.hard_passed or rebuilt.names in seen:
+                    continue
+                seen.add(rebuilt.names)
+                universe.append(rebuilt)
+    return universe
+
+
 def random_week(rng: random.Random, pool: list[DayMenu], max_use: int, node_limit: int = 20000) -> Genome | None:
     """在池内随机挑 7 天并回溯去冲突，保证初始个体满足「同菜 ≤ 上限」；拼不出则返回 None。"""
     usage: dict[str, int] = {}
@@ -392,6 +506,13 @@ def random_week(rng: random.Random, pool: list[DayMenu], max_use: int, node_limi
             return True
         order = list(range(len(pool)))
         rng.shuffle(order)
+        # 先试「本周用得最少」的日菜单：比纯随机更快凑出满足同菜上限的 7 天
+        order.sort(
+            key=lambda index: (
+                max((usage.get(dish.name, 0) for dish in pool[index].dishes), default=0),
+                sum(usage.get(dish.name, 0) for dish in pool[index].dishes),
+            )
+        )
         for index in order:
             if budget[0] <= 0:
                 return False
@@ -413,12 +534,18 @@ def random_week(rng: random.Random, pool: list[DayMenu], max_use: int, node_limi
 
 
 def initial_population(
-    rng: random.Random, pool: list[DayMenu], size: int, max_use: int
+    rng: random.Random, pool: list[DayMenu], size: int, max_use: int, library: DayLibrary
 ) -> list[Genome]:
+    """初始种群全部满足「同菜 ≤ 上限」；DFS 采样失败时用整天/单菜替换修复。"""
     population: list[Genome] = []
     while len(population) < size:
         genome = random_week(rng, pool, max_use)
-        population.append(genome if genome else Genome(tuple(pool[rng.randrange(len(pool))] for _ in range(DAYS))))
+        if genome is None:
+            base = tuple(pool[rng.randrange(len(pool))] for _ in range(DAYS))
+            genome = repair_cap(rng, base, pool, library, max_use)
+        population.append(
+            genome if genome else Genome(tuple(pool[rng.randrange(len(pool))] for _ in range(DAYS)))
+        )
     return population
 
 
@@ -485,9 +612,22 @@ def run_ga(
     pool: list[DayMenu],
     library: DayLibrary,
     args: argparse.Namespace,
+    catalog: dict[str, list[Dish]] | None = None,
 ) -> tuple[tuple[float, Genome, WeekStats], list[float]]:
-    """标准 GA 主循环：锦标赛选择 + 整天交换交叉 + 同类替换变异 + 精英保留。"""
-    population = initial_population(rng, pool, args.population, args.max_use)
+    """标准 GA 主循环：锦标赛选择 + 整天交换交叉 + 同类替换变异 + 精英保留。
+
+    「同菜 ≤ 上限」是硬约束：初始种群先修复到达标，交叉子代越线退回父代，
+    变异只接受不越线的结果，返回前再从种群里挑一份达标的个体（必要时修复）。
+    ``catalog`` 只在池子过于集中、必须从坑位全量候选里补日子时才用到。
+    """
+    population = initial_population(rng, pool, args.population, args.max_use, library)
+    if not any(cap_ok(genome.days, args.max_use) for genome in population):
+        # 池子太集中、修复也凑不出合法周：用扩展宇宙再搜一次，至少放一份达标个体进种群
+        rescued = random_week(
+            rng, expand_pool(pool, library, catalog), args.max_use, node_limit=200_000
+        )
+        if rescued is not None:
+            population[0] = rescued
     scored = []
     for genome in population:
         fitness, stats = objective.evaluate(genome)
@@ -524,6 +664,20 @@ def run_ga(
             scored.append((fitness, genome, stats))
 
     scored.sort(key=lambda item: (-item[0], item[1].key()))
+    feasible = [item for item in scored if cap_ok(item[1].days, args.max_use)]
+    if feasible:
+        return feasible[0], history
+    # 池子太集中时的兜底：先用扩展宇宙修复种群里的前几名，再退一步重新搜一份合法周
+    universe = expand_pool(pool, library, catalog)
+    for _, genome, _ in scored[:5]:
+        repaired = repair_cap(rng, genome.days, universe, library, args.max_use)
+        if repaired is not None:
+            fitness, stats = objective.evaluate(repaired)
+            return (fitness, repaired, stats), history
+    rescued = random_week(rng, universe, args.max_use, node_limit=200_000)
+    if rescued is not None:
+        fitness, stats = objective.evaluate(rescued)
+        return (fitness, rescued, stats), history
     return scored[0], history
 
 
@@ -915,7 +1069,7 @@ def main(argv: list[str] | None = None) -> int:
     weights = {"cost": args.w_cost, "fiber": args.w_fiber, "diversity": args.w_diversity}
     objective = Objective(pool, weights, args.max_use, quality=prior_map, w_quality=w_prior)
     rng = random.Random(args.seed)
-    (fitness, best, stats), history = run_ga(objective, rng, pool, library, args)
+    (fitness, best, stats), history = run_ga(objective, rng, pool, library, args, catalog)
     report(f"GA 收敛: 第 1 代最优适应度 {history[0]:.4f} → 第 {len(history)} 代 {history[-1]:.4f}"
            f"（适应度 {fitness:.4f}；门槛未过的个体会被扣 {DAY_FAIL_PENALTY:g} 分/天、"
            f"{OVER_CAP_PENALTY:g} 分/次超额）")

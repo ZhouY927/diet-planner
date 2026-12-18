@@ -8,25 +8,25 @@
 
 ## 项目简介
 
-NutriPlan 是一个"基于营养知识图谱与混合搜索的约束饮食规划"系统。系统以营养知识图谱为核心知识载体，结合混合检索（关键词检索 + 向量检索）与约束求解，为用户在营养、热量、禁忌、口味等约束下生成个性化的饮食方案，并通过自然语言界面与用户交互。
+NutriPlan 是一个"基于营养知识图谱与混合搜索的约束饮食规划"系统。系统以营养知识图谱为核心知识载体，先用图谱规则做多跳推理（给出「可推荐 / 硬性排除」及证据路径），再以 MCTS 与遗传算法两条启发式搜索路径，在营养、热量、禁忌、口味等约束下生成个性化的饮食方案，并通过自然语言界面与用户交互。
 
 ## 目录说明
 
 ```
 diet-planner/
 ├── data/
-│   └── processed/      # 五个冻结 CSV（入库，任何环节不得改写）
+│   ├── processed/      # 五个冻结 CSV（入库，任何环节不得改写）
+│   └── build/          # 数据溯源说明 + 从 USDA 原始包复算冻结表的脚本
 ├── src/
 │   ├── kg/             # 营养知识图谱：本体设计、三元组抽取、图谱构建与存储
-│   ├── retrieval/      # 混合检索：关键词检索、向量检索与融合排序
 │   ├── search/         # 搜索与优化：MCTS / GA / 大模型语义先验 / 偏好校准
 │   ├── constraints/    # 约束建模与校验：营养、热量、禁忌、偏好等约束
+│   ├── common/         # 公共组件：OpenAI 兼容的大模型客户端（唯一实现）
 │   └── app/            # 应用层：自然语言交互界面与服务入口
-├── experiments/
-│   └── configs/        # 实验配置文件
+├── experiments/        # 对照实验：纯大模型基线、数值幻觉量化
 ├── results/            # 实验结果与评估输出（三方对比 CSV 入库，报告不入库）
 ├── docs/               # 设计文档、论文相关材料
-└── tests/              # 单元测试与集成测试
+└── tests/              # 单元测试（标准库 unittest，25 项）
 ```
 
 ## 数据与自洽性
@@ -39,6 +39,25 @@ diet-planner/
 用 `recipe_items.csv` 的克数乘 `ingredients_zh.csv` 的每 100 g 系数重算每道菜的 24 项营养与
 覆盖率，再与 `recipe_nutrition.csv` 逐单元格比对，报告最大偏差（当前最大偏差 0.005，
 属表内 2 位小数的四舍五入，结论「一致」）。
+
+数据来源与外部复算见 [`data/build/provenance.md`](data/build/provenance.md)：
+拿到 USDA 原始包后可跑 `python data/build/verify_frozen.py --raw <SR Legacy 目录> --with-recipes`，
+直接从 `food_nutrient.csv` 重算食材与菜品两层，证明冻结表里的数字不是手填的（原始包约 50 MB，不入库）。
+
+## 环境准备
+
+```bash
+conda create -n diet-planner python=3.10
+conda activate diet-planner
+pip install -r requirements.txt
+```
+
+```powershell
+Copy-Item .env.example .env      # Windows；不填 key 也能跑，语义先验自动降级为中性分
+```
+
+`.env` 只留在本地（已 gitignore），字段含义见 `.env.example`；同名环境变量优先于 `.env`。
+仓库不含任何密钥。
 
 ## 运行方式
 
@@ -66,7 +85,22 @@ uvicorn src.app.main:app --reload
 | GET | `/dishes` | 候选菜清单（菜名/类别/口味），供前端「口味反馈校准」下拉使用 |
 | GET | `/health` | 健康检查（数据装载情况、约束目标、缓存命中） |
 
-启动后进程内会缓存典型画像结果并后台预热三个预设，单次 `/plan` 一般在 3 秒内返回。
+启动后进程内会缓存典型画像结果并后台预热三个预设，单次 `/plan` 一般在 3 秒内返回
+（首次启动需构建图谱与读取数据表，冷启动约 15 秒，之后才达到该速度）。
+候选菜偏少的画像（纯素、带偏好校准）需要跑更大预算的建池，单次约 10–16 秒；
+若某些坑位的可用菜不足 ⌈7/3⌉ = 3 道，报告会在 `relaxations` 里说明「同菜 ≤ 3 次/周」无法满足及原因。
+纯素画像下「荤菜」坑位没有任何候选，系统按每人份蛋白质从高到低取一半素菜候选回填该坑位
+（与「素菜」坑位不重叠，避免一天里出现同一道菜两次），并在 `relaxations` 里标注 `slot_fallback`。
+
+## 测试
+
+```bash
+python -m unittest discover -s tests -v     # 25 项，约 1.4 秒
+```
+
+四组用例分别锁住：五张冻结表的 md5/行数/列数与 `docs/schema.md` 逐字节一致、约束评估器的
+达标判定与「覆盖率不足跳过」、DRI 边界算术（能量按目标 ±10%、钠只设上限）、应用层路由与健康检查。
+测试只用标准库 `unittest`，不新增依赖；装了 `pytest` 也能发现同一批用例。
 
 ## 大模型语义引导（可开关）
 
@@ -135,7 +169,7 @@ python experiments/hallucination.py --refresh              # 忽略缓存强制�
 
 | 文件 | 说明 |
 | --- | --- |
-| `baseline_llm.csv` | 纯大模型基线（未接真实模型时为占位基线）逐日指标 |
+| `baseline_llm.csv` | 纯大模型基线逐日指标（当前 `is_placeholder=0`，为 DeepSeek 真实生成；无 key 时自动退回占位基线并在 `note` 标注） |
 | `mcts_week.csv` / `mcts_week_no_llm.csv` | MCTS 开启 / 关闭语义先验的逐日结果 |
 | `ga_week.csv` / `ga_week_no_llm.csv` | GA 开启 / 关闭语义先验的逐日结果 |
 | `llm_ablation.txt` | 上述四种组合的并排对比、逐项差异与菜单差异，附复现命令 |
@@ -146,5 +180,5 @@ python experiments/hallucination.py --refresh              # 忽略缓存强制�
 
 ## 开发环境
 
-- Python 3.10（conda 环境 `diet_planner`）
+- Python 3.10（conda 环境 `diet-planner`）
 - IDE：PyCharm

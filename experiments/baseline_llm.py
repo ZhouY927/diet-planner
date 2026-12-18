@@ -24,12 +24,8 @@ OpenAI 兼容的 ``/chat/completions`` 协议（DeepSeek、通义、Moonshot 等
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import random
 import sys
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -41,11 +37,17 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from common.llm import (  # noqa: E402
+    DEFAULT_PROVIDER,
+    ENV_FILE,
+    call_model as _call_model,
+    extract_json,
+    load_settings,
+)
 from constraints.evaluator import PROFILE, MenuEvaluator  # noqa: E402
 
 DEFAULT_DATA_DIR = REPO_ROOT / "data" / "processed"
 DEFAULT_OUT = REPO_ROOT / "results" / "baseline_llm.csv"
-ENV_FILE = REPO_ROOT / ".env"
 
 SLOTS = ("早餐", "主食", "荤菜", "素菜", "汤", "加餐", "饮品")
 MAX_USE = 3  # 同一道菜一周最多出现次数
@@ -73,35 +75,17 @@ class ModelConfig:
         return bool(self.provider and self.base_url and self.model and self.api_key)
 
 
-def read_env(path: Path = ENV_FILE) -> dict[str, str]:
-    """读取极简 KEY=VALUE 形式的 .env（不引入额外依赖）。"""
-    if not path.exists():
-        return {}
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
 def load_config(provider_override: str | None = None, env_path: Path = ENV_FILE) -> ModelConfig:
     """合并 .env 与同名环境变量（环境变量优先）。"""
-    env = read_env(env_path)
-
-    def pick(key: str, default: str = "") -> str:
-        return str(os.environ.get(key, env.get(key, default))).strip()
-
-    provider = (provider_override or pick("LLM_PROVIDER", "openai")).strip().lower()
+    settings = load_settings(env_path)
+    provider = (provider_override or settings["provider"] or DEFAULT_PROVIDER).strip().lower()
     return ModelConfig(
         provider=provider,
-        base_url=pick("LLM_BASE_URL", "https://api.deepseek.com/v1"),
-        model=pick("LLM_MODEL", "deepseek-chat"),
-        api_key=pick("LLM_API_KEY"),
-        temperature=float(pick("LLM_TEMPERATURE", "0.7") or 0.7),
-        timeout=float(pick("LLM_TIMEOUT", "120") or 120),
+        base_url=settings["base_url"],
+        model=settings["model"],
+        api_key=settings["api_key"],
+        temperature=settings["temperature"],
+        timeout=settings["timeout"],
     )
 
 
@@ -142,33 +126,14 @@ def build_messages(candidates: dict[str, list[str]], days: int) -> list[dict]:
 
 def call_model(config: ModelConfig, messages: list[dict]) -> str:
     """调用 OpenAI 兼容的 /chat/completions 接口，返回首条回复文本。"""
-    url = config.base_url.rstrip("/") + "/chat/completions"
-    payload = {
-        "model": config.model,
-        "messages": messages,
-        "temperature": config.temperature,
-    }
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {config.api_key}"},
-        method="POST",
+    return _call_model(
+        config.base_url,
+        config.model,
+        config.api_key,
+        messages,
+        temperature=config.temperature,
+        timeout=config.timeout,
     )
-    try:
-        with urllib.request.urlopen(request, timeout=config.timeout) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:  # 便于定位 key/模型名问题
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(f"模型接口返回 HTTP {exc.code}: {detail}") from exc
-    return body["choices"][0]["message"]["content"]
-
-
-def extract_json(text: str) -> dict:
-    """从模型回复中取出 JSON（容忍 ```json 代码块或前后多余文字）。"""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError(f"回复中找不到 JSON：{text[:200]!r}")
-    return json.loads(text[start : end + 1])
 
 
 def normalize_menu(payload: dict, candidates: dict[str, list[str]], days: int) -> tuple[list[list[str]], list[str], list[str]]:

@@ -22,6 +22,11 @@
    目标能量容差，报告仍按 evaluator 的 1800±10% 判定并给出每日缺口。
 5. **预算 / 口味**：预算用于裁剪日菜单池（不足则逐级放宽并标注）；口味作为日菜单池的
    偏好排序与裁剪依据，最终由 GA 在成本/纤维/多样性上折中。
+6. **同菜上限**：一周内同一道菜 ≤ ``MAX_USE`` 次是硬约束，由 ``src/search/ga.py`` 在初始种群、
+   交叉、变异与最终选择四处校验；只有当某个坑位的可用菜不足 ⌈7 / MAX_USE⌉ 道、数学上不可能时，
+   才按最小重复出方案，并在 ``relaxations`` 里写清是哪几个坑位、各几道菜。
+7. **纯素画像**：「荤菜」坑位没有任何候选时，按每人份蛋白质从高到低取一半素菜候选回填该坑位
+   （与「素菜」坑位不重叠），并在 ``relaxations`` 里标注 ``slot_fallback``。
 
 运行::
 
@@ -39,6 +44,7 @@ import threading
 import time
 from argparse import Namespace
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -74,6 +80,9 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 SLOT_MIN_CANDIDATES = 6
 # 日菜单池下限：GA 要在 7 天里保证「同菜 ≤ 3 次」，池内少于这个数就没有多样性可挑
 MIN_POOL_DAYS = 14
+# 纯素画像下「荤菜」坑位没有任何候选：用素菜里蛋白质最高的一半回填该坑位
+PROTEIN_INDEX = FIELDS.index("protein_g")
+WEEK_DAYS = 7  # 一周天数，用于判断「同菜 ≤ 3 次」是否还能凑满 49 个坑位
 # 单次 /plan 的搜索预算（约 2–3 秒；GA 本身不到 1 秒，其余是建池的 MCTS）
 POOL_ARGS = {
     "pool_size": 21,
@@ -432,6 +441,32 @@ class Planner:
                 }
             )
         still = [slot for slot in SEARCH_SLOTS if not catalog[slot]]
+        # 纯素画像下「荤菜」坑位必然为空：按每人份蛋白质从高到低取一半素菜候选回填，
+        # 与「素菜」坑位互不重叠，保证一天里不会出现同一道菜两次
+        if "荤菜" in still and catalog["素菜"]:
+            donor = sorted(
+                catalog["素菜"], key=lambda dish: (-dish.vector[PROTEIN_INDEX], dish.name)
+            )
+            half = max(1, len(donor) // 2)
+            catalog["荤菜"] = [replace(dish, category="荤菜") for dish in donor[:half]]
+            if donor[half:]:
+                catalog["素菜"] = donor[half:]
+            relaxations.append(
+                {
+                    "kind": "slot_fallback",
+                    "title": "荤菜坑位改由素菜候选填充",
+                    "detail": (
+                        "该画像下没有任何菜能通过 KG 规则进入「荤菜」坑位，"
+                        f"故按每人份蛋白质从高到低取 {len(catalog['荤菜'])} 道素菜候选填入该坑位"
+                        "（与「素菜」坑位的候选不重叠，避免同一道菜在一天里出现两次）；"
+                        "营养口径、硬/软约束判定均不变。"
+                    ),
+                    "slot": "荤菜",
+                    "donor": "素菜",
+                    "n_filled": len(catalog["荤菜"]),
+                }
+            )
+            still = [slot for slot in SEARCH_SLOTS if not catalog[slot]]
         if still:
             raise ApiError(
                 "no_candidates",
@@ -491,14 +526,19 @@ class Planner:
         )
         chosen = None
         for bounds, targets in ladder:
-            budgets = (small,) if len(ladder) > 1 else (small, big)
-            for attempt in budgets:
+            for attempt in (small, big):
                 pool, stats, library = self._build_pool(catalog, bounds, targets, attempt)
                 if chosen is None or len(pool) > len(chosen[0]):
                     chosen = (pool, stats, library, bounds, targets)
-                if len(pool) >= MIN_POOL_DAYS:
+                # 池子够用就停；池子够大但候选目录本身不够时，换大预算也补不出多样性
+                if self._pool_can_cap(pool) or (
+                    len(pool) >= MIN_POOL_DAYS and not self._catalog_can_cap(catalog)
+                ):
                     break
-            if len(chosen[0]) >= MIN_POOL_DAYS:
+            if chosen is not None and (
+                self._pool_can_cap(chosen[0])
+                or (len(chosen[0]) >= MIN_POOL_DAYS and not self._catalog_can_cap(catalog))
+            ):
                 break
 
         pool, pool_stats, library, search_bounds, search_targets = chosen
@@ -601,8 +641,31 @@ class Planner:
             w_quality=CALIB_W_QUALITY,
         )
         (fitness, best, stats), history = run_ga(
-            objective, random.Random(20261218), used_pool, library, small
+            objective, random.Random(20261218), used_pool, library, small, catalog
         )
+        if stats.max_uses > MAX_USE:
+            # 一周 7 天、同菜 ≤ MAX_USE 次 ⇒ 每个坑位至少要 ceil(7 / MAX_USE) 道不同菜
+            need_per_slot = -(-WEEK_DAYS // MAX_USE)
+            thin = [slot for slot in SEARCH_SLOTS if len(catalog[slot]) < need_per_slot]
+            distinct = len({name for day in best.days for name in day.names})
+            relaxations.append(
+                {
+                    "kind": "cap_relaxed",
+                    "title": "同菜上限受候选数量限制",
+                    "detail": (
+                        f"「同菜 ≤ {MAX_USE} 次/周」要求每个坑位至少有 {need_per_slot} 道不同菜"
+                        f"（{WEEK_DAYS} 天 ÷ {MAX_USE} 次向上取整），但该画像下 "
+                        + "、".join(f"{slot}只有 {len(catalog[slot])} 道" for slot in thin)
+                        + f"，凑不出满足上限的 7 天方案；已按最小重复给出方案"
+                        f"（一周 {distinct} 道不同菜，同菜最多 {stats.max_uses} 次）。"
+                    ),
+                    "max_dish_uses": stats.max_uses,
+                    "max_use_limit": MAX_USE,
+                    "distinct_dishes": distinct,
+                    "required_distinct_per_slot": need_per_slot,
+                    "thin_slots": {slot: len(catalog[slot]) for slot in thin},
+                }
+            )
 
         week = self._assemble_week(best, prof, relaxed_names)
         summary = self._assemble_summary(week, stats, applied_budget)
@@ -662,6 +725,30 @@ class Planner:
         }
 
     # ------------------------------------------------------------------ 结果装配
+    def _pool_can_cap(self, pool: list) -> bool:
+        """池子是否足以支撑「同菜 ≤ MAX_USE 次/周」。
+
+        一周 7 天共 49 个坑位，同一道菜最多用 MAX_USE 次，所以池里至少要有
+        ⌈49 / MAX_USE⌉ 道不同的菜；而且每个坑位自身的候选也要够（7 天 ÷ MAX_USE 向上取整），
+        不够就换更大搜索预算，仍不够则在报告里说明。
+        """
+        if len(pool) < MIN_POOL_DAYS:
+            return False
+        distinct = len({name for day in pool for name in day.names})
+        if distinct * MAX_USE < WEEK_DAYS * len(SEARCH_SLOTS):
+            return False
+        need = -(-WEEK_DAYS // MAX_USE)
+        for slot in range(len(SEARCH_SLOTS)):
+            if len({day.dishes[slot].name for day in pool}) < need:
+                return False
+        return True
+
+    @staticmethod
+    def _catalog_can_cap(catalog: dict) -> bool:
+        """候选目录本身能否支撑「同菜 ≤ MAX_USE」：每个坑位至少要 ⌈7 / MAX_USE⌉ 道菜。"""
+        need = -(-WEEK_DAYS // MAX_USE)
+        return all(len(catalog[slot]) >= need for slot in SEARCH_SLOTS)
+
     def _build_pool(self, catalog: dict, bounds: dict, targets: dict, args: Namespace):
         """按给定区间建日菜单池；区间被放宽时，建池复评改用放宽后的 library 口径。"""
         reward = Reward(targets)

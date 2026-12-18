@@ -8,7 +8,6 @@ venv/
 .vscode/
 .DS_Store
 data/processed/*
-!data/processed/.gitkeep
 # 五个已冻结的派生 CSV 入库：项目唯一的数据依赖，任何环节不得改写
 !data/processed/ingredients_zh.csv
 !data/processed/recipes.csv
@@ -16,7 +15,6 @@ data/processed/*
 !data/processed/recipe_nutrition.csv
 !data/processed/dri_targets.csv
 results/*
-!results/.gitkeep
 # 实验结果 CSV 入库：基线/MCTS 的逐日指标需要与代码一起复现
 !results/*.csv
 # 语义先验消融、偏好校准与数值幻觉的演示输出也需要入库（便于对照论文里的数字）
@@ -30,3 +28,8 @@ results/*
 logs/
 # 大模型语义先验的本地缓存（按画像哈希缓存，不入库）
 .cache/
+# 测试与类型检查缓存
+.pytest_cache/
+.mypy_cache/
+htmlcov/
+.coverage

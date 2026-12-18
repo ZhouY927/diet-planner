@@ -69,7 +69,8 @@ for _path in (SRC_DIR, EXPERIMENTS_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from baseline_llm import ModelConfig, load_config, read_env  # noqa: E402
+from baseline_llm import ModelConfig, load_config  # noqa: E402
+from common.llm import read_env  # noqa: E402
 from kg.loader import NUTRIENTS  # noqa: E402
 
 DEFAULT_DATA_DIR = REPO_ROOT / "data" / "processed"
