@@ -7,11 +7,9 @@ venv/
 .idea/
 .vscode/
 .DS_Store
-data/raw/*
-!data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
-# 数据可复现：五个已冻结的派生 CSV 入库（重建脚本与数据说明在 data/reference/，原始 zip 在 data/raw/ 不入库）
+# 五个已冻结的派生 CSV 入库：项目唯一的数据依赖，任何环节不得改写
 !data/processed/ingredients_zh.csv
 !data/processed/recipes.csv
 !data/processed/recipe_items.csv

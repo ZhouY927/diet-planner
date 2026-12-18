@@ -9,7 +9,7 @@
 4. 逐日结果写入 ``results/baseline_llm.csv``。
 
 模型调用可插拔：``provider`` / ``base_url`` / ``model`` / ``api_key`` 全部从 ``.env``
-（或同名环境变量）读取，``.env`` 不入库，模板见 ``.env.example``。当前只实现了
+（或同名环境变量）读取，``.env`` 不入库。当前只实现了
 OpenAI 兼容的 ``/chat/completions`` 协议（DeepSeek、通义、Moonshot 等均一致）。
 
 本机没有可用 API key 时，自动退回**占位基线**：按类别随机抽样生成菜单，

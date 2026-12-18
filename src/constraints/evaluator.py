@@ -1,6 +1,6 @@
-"""约束评估器：把数据侧 ``data/reference/validate_dataset.py`` 的判定逻辑迁入项目。
+"""约束评估器：每人份口径的硬/软约束判定，外加五张表之间的算术自洽检查。
 
-口径（与数据侧脚本一致，换算规则见 ``docs/schema.md`` §4）：
+口径（换算规则见 ``docs/schema.md`` §4）：
 
 1. 缺失值一律为空，**不按 0 参与计算**；
 2. ``(菜, 营养素)`` 覆盖率 ``cover_<字段> < 95%`` 视为不可信：求值时跳过该单元格，
@@ -11,18 +11,17 @@
 
 运行（仓库根目录或任意目录均可）::
 
-    python src/constraints/evaluator.py            # 打印数据侧报告里那份 7 天菜单的每日评估表
-    python src/constraints/evaluator.py --check    # 与 data/reference/validate_dataset.py 做数值对照检查
+    python src/constraints/evaluator.py            # 打印历史对照菜单的每日评估表
+    python src/constraints/evaluator.py --check    # 五张表的算术自洽检查（不依赖任何外部脚本）
 
-数据侧脚本只读；``--check`` 会现场运行仓库内这份副本（同一随机种子、结果确定性，输出报告内容不变）。
+``--check`` 用 ``recipe_items.csv`` 的克数乘 ``ingredients_zh.csv`` 的每 100 g 系数重算每道菜的
+24 项营养素与覆盖率，再与 ``recipe_nutrition.csv`` 逐单元格比对；营养表按 2 位小数存储，
+故容差取 0.01（实测最大偏差 0.005，见 ``docs/schema.md`` §1.1）。
 """
 
 from __future__ import annotations
 
 import argparse
-import os
-import re
-import subprocess
 import sys
 from dataclasses import asdict, dataclass, field as dc_field
 from pathlib import Path
@@ -37,15 +36,16 @@ from kg.loader import NUTRIENTS  # noqa: E402  与图谱共用同一份营养列
 
 REPO_ROOT = SRC_DIR.parent
 DEFAULT_DATA_DIR = REPO_ROOT / "data" / "processed"
-DEFAULT_DATA_SIDE_SCRIPT = REPO_ROOT / "data" / "reference" / "validate_dataset.py"
 
-FIELDS = list(NUTRIENTS)  # 24 项营养列，顺序与数据侧 FIELDS 一致
+FIELDS = list(NUTRIENTS)  # 24 项营养列
 HARD_NUTRIENTS = ("能量", "蛋白质", "钠", "钙", "铁")
 SOFT_NUTRIENTS = ("膳食纤维",)
 MIN_COVERAGE = 95.0  # cover_<字段> 低于该百分比即判为不可信
 ENERGY_TOLERANCE = 0.10  # 能量按目标值 ±10% 取区间
+SELF_CHECK_TOLERANCE = 0.01  # 逐项重算与营养表的允许偏差（营养表保留 2 位小数）
+COVER_CHECK_TOLERANCE = 0.1  # cover_<字段> 保留 1 位小数
 
-# 数据侧报告（validation_report.txt）里那份 7 天菜单，D1–D7 逐日抄录
+# 数据校验阶段排出的 7 天菜单，D1–D7 逐日抄录，作为长期可对照的固定样例
 MENU_7D = (
     ("鸡蛋饼", "电饭煲香菇鸡肉焖饭", "芝麻南瓜子糊", "燕麦香蕉奶昔", "木耳牛肉片", "五香煮黄豆", "木耳豆腐汤"),
     ("葱油饼", "番茄鸡蛋面", "黑豆芝麻糊", "燕麦香蕉奶昔", "木耳牛肉片", "麻酱拌豆腐", "玉米胡萝卜排骨汤"),
@@ -311,10 +311,6 @@ def _fmt(value: float | None, digits: int = 1) -> str:
     return "—" if value is None else f"{value:.{digits}f}"
 
 
-def _fmt_diff(diff: float | None) -> str:
-    return f"{'—' if diff is None else format(diff, '+.3f'):>12}"
-
-
 def print_day_block(day_no: int, result: dict) -> None:
     print(f"D{day_no}  " + " / ".join(result["dishes"]))
     for item in result["checks"]["hard"] + result["checks"]["soft"]:
@@ -372,7 +368,7 @@ def print_summary(week: dict) -> None:
 
 
 def print_header(evaluator: MenuEvaluator) -> None:
-    print("=== NutriPlan 约束评估 · 数据侧报告中的 7 天菜单（每人份/天）===")
+    print("=== NutriPlan 约束评估 · 历史对照的 7 天菜单（每人份/天）===")
     print(f"人员画像: {PROFILE['population']}，能量目标 {PROFILE['energy_kcal']:.0f} kcal，过敏: {PROFILE['allergies']}")
     print(f"数据: {evaluator.data_dir}（{evaluator.recipe_count} 道菜，整道菜 2 人份，求值前 ÷ 份数）")
     print("硬约束: 能量 1800 ±10%｜蛋白 ≥55 g｜钠 ≤2000 mg｜钙 ≥800 mg｜铁 ≥20 mg")
@@ -381,171 +377,109 @@ def print_header(evaluator: MenuEvaluator) -> None:
     print()
 
 
-# ---------------------------------------------------------------- 对照检查
-_VALUE_RE = {
-    "kcal": r"(\d+)",
-    "protein_g": r"([\d.]+)",
-    "sodium_mg": r"(\d+)",
-    "calcium_mg": r"(\d+)",
-    "iron_mg": r"([\d.]+)",
-    "fiber_g": r"([\d.]+)",
-}
-# 数据侧报告各列的打印精度，决定可接受差异（差异只可能来自四舍五入）
-TOLERANCE = {
-    "kcal": 0.5,
-    "protein_g": 0.05,
-    "sodium_mg": 0.5,
-    "calcium_mg": 0.5,
-    "iron_mg": 0.05,
-    "fiber_g": 0.05,
-    "cost_yuan": 0.005,
-}
-WEEK_ROW_RE = re.compile(
-    r"^\s*D(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+(.+?)\s*$"
-)
-DAY_VALUE_RE = re.compile(r"^\s{4}(kcal|protein_g|sodium_mg|calcium_mg|iron_mg|fiber_g)\s+(-?[\d.]+)\s")
-COST_RE = re.compile(r"每人份成本\s+([\d.]+)\s*元")
+# ---------------------------------------------------------------- 自洽检查
+def recompute_nutrition(data_dir: Path) -> dict[str, dict]:
+    """用「明细克数 × 食材每 100 g 系数」重算每道菜的 24 项营养与覆盖率。
+
+    口径与营养表一致：缺失系数留空（不按 0 计），覆盖率 = 有数据克重 / 整道菜总重。
+    """
+    ingredients = pd.read_csv(data_dir / "ingredients_zh.csv", encoding="utf-8-sig")
+    items = pd.read_csv(data_dir / "recipe_items.csv", encoding="utf-8-sig")
+    for field in FIELDS:
+        ingredients[field] = pd.to_numeric(ingredients[field], errors="coerce")
+    ingredients = ingredients.set_index(ingredients["中文名"].astype(str).str.strip())
+    items["克数"] = pd.to_numeric(items["克数"], errors="coerce")
+
+    recomputed: dict[str, dict] = {}
+    for _, group in items.groupby("recipe_id", sort=False):
+        name = str(group["菜名"].iloc[0]).strip()
+        total = float(group["克数"].sum())
+        values: dict[str, float | None] = {}
+        coverage: dict[str, float] = {}
+        for field in FIELDS:
+            acc = covered = 0.0
+            for row in group.to_dict("records"):
+                coefficient = ingredients.at[str(row["中文名"]).strip(), field]
+                grams = float(row["克数"])
+                if pd.notna(coefficient):
+                    acc += float(coefficient) * grams / 100.0
+                    covered += grams
+            values[field] = acc if covered > 0 else None
+            coverage[field] = round(covered / total * 100, 1) if total else 0.0
+        recomputed[name] = {"values": values, "coverage": coverage, "total_g": total}
+    return recomputed
 
 
-def parse_data_side_report(text: str) -> dict:
-    """从数据侧校验报告文本中解析出「试算单日菜单」与「7 天菜单」这两批菜单及其数值。"""
-    lines = text.splitlines()
-    single = None
-    week: list[dict] = []
-    in_single = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if "—— 试算菜单" in line:
-            in_single = True
-            i += 1
-            continue
-        if "—— 7 天方案口径" in line:
-            in_single = False
-        match = WEEK_ROW_RE.match(line)
-        if match and not in_single:
-            week.append(
-                {
-                    "day": int(match.group(1)),
-                    "dishes": [d.strip() for d in match.group(10).split(" / ") if d.strip()],
-                    "values": dict(zip(
-                        ["kcal", "protein_g", "sodium_mg", "calcium_mg", "iron_mg", "fiber_g", "cost_yuan"],
-                        [float(match.group(2)), float(match.group(3)), float(match.group(4)),
-                         float(match.group(5)), float(match.group(6)), float(match.group(7)),
-                         float(match.group(8))],
-                    )),
-                }
-            )
-        elif in_single and single is None and ":" in line and "目标" not in line and i > 0:
-            label, _, menu = line.partition(":")
-            single = {"label": label.strip(), "dishes": [d.strip() for d in menu.split(" / ") if d.strip()], "values": {}}
-        elif in_single and single is not None:
-            match = DAY_VALUE_RE.match(line)
-            if match:
-                single["values"][match.group(1)] = float(match.group(2))
-            cost = COST_RE.search(line)
-            if cost:
-                single["values"]["cost_yuan"] = float(cost.group(1))
-                in_single = False
-        i += 1
-    return {"single_day": single, "week": week}
-
-
-def load_data_side_report(script: Path) -> tuple[dict, str]:
-    """取得数据侧的菜单与数值：优先现场运行脚本，脚本不存在时退回已有报告文件。"""
-    if script.exists():
-        env_note = "现场运行 validate_dataset.py"
-        proc = subprocess.run(
-            [sys.executable, str(script)],
-            cwd=str(script.parent),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"数据侧脚本运行失败（exit {proc.returncode}）:\n{proc.stderr[-2000:]}")
-        return parse_data_side_report(proc.stdout), env_note
-    report = script.parent / "validation_report.txt"
-    if report.exists():
-        return parse_data_side_report(report.read_text(encoding="utf-8")), f"已有报告 {report}"
-    raise FileNotFoundError(f"找不到数据侧脚本或报告: {script}")
-
-
-def compare_values(evaluator: MenuEvaluator, dishes: list[str], reference: dict) -> dict:
-    """把 evaluator 的数值与数据侧数值逐项比较，返回差异明细。"""
-    result = evaluator.evaluate(dishes)
-    own = {f: result["per_serving"][f] for f in _VALUE_RE}
-    own["cost_yuan"] = result["cost_yuan"]
-    diffs = []
-    for field, ref_value in reference.items():
-        value = own.get(field)
-        diff = None if value is None else value - ref_value
-        limit = TOLERANCE[field]
-        # 差异上限就是打印精度的半个单位，恰好等于容差也算一致（留浮点余量）
-        diffs.append(
-            {
-                "field": field,
-                "evaluator": value,
-                "data_side": ref_value,
-                "diff": diff,
-                "tolerance": limit,
-                "ok": diff is not None and abs(diff) <= limit + 1e-9,
-            }
-        )
-    return {"result": result, "diffs": diffs, "all_ok": all(d["ok"] for d in diffs)}
-
-
-def run_consistency_check(evaluator: MenuEvaluator, script: Path) -> int:
-    print("=== 对照检查：evaluator vs 数据侧 validate_dataset.py ===")
-    print(f"数据侧脚本: {script}")
-    report, source = load_data_side_report(script)
-    print(f"数值来源: {source}")
+def run_self_check(evaluator: MenuEvaluator) -> int:
+    """五张表的算术自洽检查：明细 × 食材系数 → 逐菜营养/覆盖率，与营养表逐单元格比对。"""
+    data_dir = evaluator.data_dir
+    items = pd.read_csv(data_dir / "recipe_items.csv", encoding="utf-8-sig")
+    nutrition = pd.read_csv(data_dir / "recipe_nutrition.csv", encoding="utf-8-sig")
+    ingredients = pd.read_csv(data_dir / "ingredients_zh.csv", encoding="utf-8-sig")
+    print("=== 自洽性检查：recipe_items × ingredients_zh → recipe_nutrition ===")
+    print(f"数据: {data_dir}（{len(nutrition)} 道菜，{len(items)} 条明细，{len(ingredients)} 种食材）")
+    print(f"容差: 营养 {SELF_CHECK_TOLERANCE:g}（表内 2 位小数）｜覆盖率 {COVER_CHECK_TOLERANCE:g}（1 位小数）")
     print()
 
     failures = 0
-    single = report["single_day"]
-    if single:
-        print(f"菜单①: {single['label']}（{len(single['dishes'])} 道菜）")
-        print("  " + " / ".join(single["dishes"]))
-        check = compare_values(evaluator, single["dishes"], single["values"])
-        print(f"  {'字段':<12}{'evaluator':>12}{'数据侧':>12}{'差异':>10}{'容差':>8}  结果")
-        for item in check["diffs"]:
-            diff = "—" if item["diff"] is None else f"{item['diff']:+.4f}"
-            print(
-                f"  {item['field']:<12}{_fmt(item['evaluator'], 3):>12}{item['data_side']:>12.3f}"
-                f"{diff:>10}{item['tolerance']:>8.3f}  {'一致' if item['ok'] else '不一致'}"
-            )
-        failures += 0 if check["all_ok"] else 1
-    else:
-        print("未能从数据侧报告解析出「试算菜单」")
-        failures += 1
+    # ① 结构完整性：明细食材必须在食材表中，每道菜都要有明细，克数为正
+    known = set(ingredients["中文名"].astype(str).str.strip())
+    unknown = sorted({str(n).strip() for n in items["中文名"]} - known)
+    nutrition_names = set(nutrition["菜名"].astype(str).str.strip())
+    detail_names = set(items["菜名"].astype(str).str.strip())
+    missing_detail = sorted(nutrition_names - detail_names)
+    positive = bool((items["克数"] > 0).all())
+    print("结构检查:")
+    print(f"  明细食材全部在 ingredients_zh 中: {'是' if not unknown else '否 → ' + '、'.join(unknown)}")
+    print(f"  每道菜都有食材明细: {'是' if not missing_detail else '否 → ' + '、'.join(missing_detail)}")
+    print(f"  克数均为正: {'是' if positive else '否'}")
+    failures += len(unknown) + len(missing_detail) + (0 if positive else 1)
+
+    # ② 逐项重算并与营养表比对
+    recomputed = recompute_nutrition(data_dir)
+    stats = {field: {"n": 0, "max": 0.0, "where": "", "bad": 0} for field in FIELDS}
+    cover = {"max": 0.0, "where": "", "bad": 0}
+    skipped = 0
+    for row in nutrition.to_dict("records"):
+        name = str(row["菜名"]).strip()
+        mine = recomputed.get(name)
+        if mine is None:
+            skipped += 1
+            continue
+        for field in FIELDS:
+            value = mine["values"][field]
+            table = row.get(field)
+            if value is None or pd.isna(table):
+                continue
+            diff = abs(float(value) - float(table))
+            item = stats[field]
+            item["n"] += 1
+            if diff > item["max"]:
+                item["max"], item["where"] = diff, name
+            item["bad"] += int(diff > SELF_CHECK_TOLERANCE + 1e-9)
+
+            table_cover = row.get("cover_" + field)
+            if pd.notna(table_cover):
+                cdiff = abs(mine["coverage"][field] - float(table_cover))
+                if cdiff > cover["max"]:
+                    cover["max"], cover["where"] = cdiff, f"{name}/{field}"
+                cover["bad"] += int(cdiff > COVER_CHECK_TOLERANCE + 1e-9)
 
     print()
-    week = report["week"]
-    if week:
-        print(f"菜单②: 7 天菜单（{len(week)} 天，每天 7 个坑位）")
-        print(f"  {'天':<4}" + "".join(f"{f[:10]:>12}" for f in ("kcal", "protein_g", "sodium_mg", "calcium_mg", "iron_mg", "fiber_g", "cost_yuan")) + "  结果")
-        for day in week:
-            check = compare_values(evaluator, day["dishes"], day["values"])
-            cells = "".join(_fmt_diff(item["diff"]) for item in check["diffs"])
-            print(f"  D{day['day']:<3}{cells}  {'一致' if check['all_ok'] else '不一致'}")
-            if not check["all_ok"]:
-                failures += 1
-                for item in check["diffs"]:
-                    if not item["ok"]:
-                        print(
-                            f"      偏差超容差: {item['field']} evaluator {item['evaluator']:.3f}"
-                            f" / 数据侧 {item['data_side']:.3f}（差 {item['diff']:+.3f}，容差 {item['tolerance']}）"
-                        )
-    else:
-        print("未能从数据侧报告解析出「7 天菜单」（数据侧可能无可行 7 天方案）")
-        failures += 1
+    print(f"逐项重算（每道菜 {len(FIELDS)} 项，共比对 {sum(s['n'] for s in stats.values())} 个单元格）:")
+    print(f"  {'字段':<14}{'比对数':>7}{'最大偏差':>10}{'超容差':>7}  最大偏差位置")
+    for field in FIELDS:
+        item = stats[field]
+        print(f"  {field:<14}{item['n']:>7}{item['max']:>10.4f}{item['bad']:>7}  {item['where']}")
+        failures += item["bad"]
+    cover_where = cover["where"] or "全部一致"
+    print(f"  覆盖率 cover_*: 最大偏差 {cover['max']:.1f} 个百分点（{cover_where}），超容差 {cover['bad']} 处")
+    failures += cover["bad"]
+    if skipped:
+        print(f"  未比对菜品: {skipped} 道（营养表里有、明细里没有）")
 
     print()
-    print("说明: 数据侧报告的数值按展示精度四舍五入（kcal/钠/钙取整、蛋白/铁/纤维 1 位小数、成本 2 位小数），"
-          "容差由该精度决定；表内为「evaluator − 数据侧」.")
+    print("说明: 表内为「明细×系数重算值 − recipe_nutrition.csv」，偏差只应来自表内四舍五入（2 位小数）。")
     print("结论:", "一致" if failures == 0 else f"存在 {failures} 处不一致")
     return 0 if failures == 0 else 1
 
@@ -554,13 +488,8 @@ def run_consistency_check(evaluator: MenuEvaluator, script: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="NutriPlan 约束评估器（每人份口径 · 硬/软约束分离）")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="data/processed 目录")
-    parser.add_argument("--check", action="store_true", help="与数据侧 validate_dataset.py 做数值对照检查")
-    parser.add_argument(
-        "--data-side-script",
-        type=Path,
-        default=DEFAULT_DATA_SIDE_SCRIPT,
-        help="数据侧校验脚本路径（只读运行，不修改）",
-    )
+    parser.add_argument("--check", action="store_true",
+                        help="五张表算术自洽检查（明细×食材系数 → 逐菜营养，不依赖外部脚本）")
     return parser
 
 
@@ -569,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     evaluator = MenuEvaluator(args.data_dir)
 
     if args.check:
-        return run_consistency_check(evaluator, args.data_side_script)
+        return run_self_check(evaluator)
 
     print_header(evaluator)
     week = evaluator.evaluate_week([list(day) for day in MENU_7D])

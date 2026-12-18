@@ -23,8 +23,7 @@
 周排期
 ------
 逐天搜索并累计菜品使用次数。若某天在"同菜 ≤ 上限"下拿不到硬约束全达标的菜单，会再跑一次
-不设上限的搜索；后者达标时采用后者，并在该天 ``note`` 里标注同菜上限已放宽（数据侧冻结
-数据下这一步是必要的，见报告）。
+不设上限的搜索；后者达标时采用后者，并在该天 ``note`` 里标注同菜上限已放宽（冻结数据下这一步是必要的，见报告）。
 
 运行（一条命令复现一周结果）::
 
@@ -493,7 +492,7 @@ def print_comparison(
     baseline = load_baseline_menu(baseline_path)
     if baseline:
         entries.append((f"LLM 基线（{baseline_path.name}）", baseline))
-    entries.append(("数据侧手排 7 天", [list(day) for day in MENU_7D]))
+    entries.append(("历史对照 7 天", [list(day) for day in MENU_7D]))
 
     print()
     print("—— 并排对比（每人份/天均值）——")

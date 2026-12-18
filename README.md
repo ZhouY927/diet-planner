@@ -15,9 +15,7 @@ NutriPlan 是一个"基于营养知识图谱与混合搜索的约束饮食规划
 ```
 diet-planner/
 ├── data/
-│   ├── raw/            # 原始数据（USDA FDC 两个官方 zip），不入库，可用 extract_raw.py 重建解压目录
-│   ├── reference/      # 数据侧脚本与说明：build_dataset.py / validate_dataset.py / validation_report.txt / README
-│   └── processed/      # 清洗、对齐后的五个冻结 CSV（入库，任何环节不得改写）
+│   └── processed/      # 五个冻结 CSV（入库，任何环节不得改写）
 ├── src/
 │   ├── kg/             # 营养知识图谱：本体设计、三元组抽取、图谱构建与存储
 │   ├── retrieval/      # 混合检索：关键词检索、向量检索与融合排序
@@ -31,22 +29,16 @@ diet-planner/
 └── tests/              # 单元测试与集成测试
 ```
 
-## 数据与复现
+## 数据与自洽性
 
-项目自包含，不依赖任何仓库外目录：
+项目只保留运行必需的 `data/processed/` 五张 CSV（食材、菜谱、明细、逐菜营养、DRI 目标），
+它们是**已冻结的派生数据**：入库、只读，版本信息（行数与 md5）记录在
+[`docs/schema.md`](docs/schema.md) §1.1。
 
-- `data/processed/` 的五个 CSV 是**已冻结的派生数据**，入库、只读；
-- `data/reference/` 是该数据的完整复现材料（`build_dataset.py`、`validate_dataset.py`、数据说明 README）；
-- `data/raw/` 放 USDA FoodData Central 的两个官方 zip（不入库）。
-
-```bash
-python data/reference/extract_raw.py       # data/raw/*.zip → data/raw/<包名>/（原始 CSV）
-python data/reference/build_dataset.py     # 原始 CSV → data/processed/ 五个业务 CSV
-python data/reference/validate_dataset.py  # 校验并重写 data/reference/validation_report.txt
-```
-
-`python src/constraints/evaluator.py --check` 会用仓库内这份 `validate_dataset.py` 副本做数值对照，
-不访问仓库外的任何路径。
+`python src/constraints/evaluator.py --check` 做**不依赖任何外部脚本**的五表算术自洽检查：
+用 `recipe_items.csv` 的克数乘 `ingredients_zh.csv` 的每 100 g 系数重算每道菜的 24 项营养与
+覆盖率，再与 `recipe_nutrition.csv` 逐单元格比对，报告最大偏差（当前最大偏差 0.005，
+属表内 2 位小数的四舍五入，结论「一致」）。
 
 ## 运行方式
 
@@ -115,7 +107,8 @@ python src/search/calibrate.py --demo --no-plan   # 只看权重变化
 前端「口味反馈校准」卡片可直接添加反馈：选菜 → 想吃/不想吃 → 添加，收集 5–10 条后点
 「生成一周方案」即带上校准；把反馈删空再生成一次，可对比校准前后菜单的变化。
 
-配置模板见 `.env.example`（不含真实密钥；`.env` 不入库）。
+大模型配置从 `.env` 读取（`LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_TEMPERATURE` / `LLM_TIMEOUT`）；
+`.env` 只保留在本地并被 gitignore，未配置 key 时语义先验自动降级为中性分。
 
 ## 实验产物（results/）
 

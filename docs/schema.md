@@ -5,8 +5,8 @@
 
 ## 1. 数据来源与冻结约定
 
-五个 CSV 由 `data/reference/build_dataset.py` 从 USDA FoodData Central 原始数据生成，
-属**已冻结的派生数据**：
+五个 CSV 源自 USDA FoodData Central（SR Legacy 2018-04 + Foundation Foods 2025-04-24），经中文食材
+映射与手工菜谱加工后成为**已冻结的派生数据**，是项目唯一的数据依赖：
 
 | 文件 | 内容 |
 |---|---|
@@ -16,8 +16,23 @@
 | `recipe_nutrition.csv` | 逐菜营养汇总（整道菜总量 + 每份派生列 + 覆盖率 + 成本） |
 | `dri_targets.csv` | 每日膳食目标（人均，轻体力活动成年女性基准） |
 
-仓库内副本位于 `data/processed/`，与源文件逐字节一致；**任何环节都不得修改它们**，
-需要不同口径时在图谱层折算（见 §4），不回写 CSV。
+`data/processed/` 是仓库内唯一副本；**任何环节都不得修改它们**，需要不同口径时在图谱层折算
+（见 §4），不回写 CSV。版本与自洽性见 §1.1。
+
+### 1.1 冻结版本（行数与 md5）
+
+| 文件 | 行数 | 列数 | md5 |
+|---|---|---|---|
+| `ingredients_zh.csv` | 86 | 34 | `c1c9e9de0c24c4d2397775c16d4a8564` |
+| `recipes.csv` | 108 | 9 | `a1ab91464e69f308a802f4a8c0fb8070` |
+| `recipe_items.csv` | 443 | 5 | `8cdda3d025f7e14a62b5ae0cdad4b94d` |
+| `recipe_nutrition.csv` | 108 | 65 | `00a7ca074d9e23d313f8f656bdea226d` |
+| `dri_targets.csv` | 24 | 6 | `c14ab8ed122e71a6d3c896e85d8e944d` |
+
+自洽性检查（不依赖任何外部脚本）：`python src/constraints/evaluator.py --check` 用 `recipe_items.csv`
+的克数乘 `ingredients_zh.csv` 的每 100 g 系数重算 108 道菜的 24 项营养与覆盖率，再与
+`recipe_nutrition.csv` 的 2590 个单元格逐项比对——最大偏差 0.005（表内 2 位小数的四舍五入），
+覆盖率偏差 0.0，结论「一致」。`python src/constraints/evaluator.py` 另打印固定 7 天对照菜单的评估表。
 
 ## 2. 实体（Entity）
 

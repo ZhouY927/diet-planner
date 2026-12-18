@@ -144,7 +144,7 @@ class NutritionKG:
         missing = [name for name in FILES if not (self.data_dir / name).exists()]
         if missing:
             raise FileNotFoundError(
-                f"缺少数据文件（请确认 data/processed 已就位，可由 data/reference/build_dataset.py 重建）: "
+                f"缺少数据文件（请确认 data/processed 下五个 CSV 齐全）: "
                 f"{missing}，目录: {self.data_dir}"
             )
 
