@@ -648,15 +648,26 @@ class Planner:
             need_per_slot = -(-WEEK_DAYS // MAX_USE)
             thin = [slot for slot in SEARCH_SLOTS if len(catalog[slot]) < need_per_slot]
             distinct = len({name for day in best.days for name in day.names})
+            if thin:
+                cause = (
+                    f"「同菜 ≤ {MAX_USE} 次/周」要求每个坑位至少有 {need_per_slot} 道不同菜"
+                    f"（{WEEK_DAYS} 天 ÷ {MAX_USE} 次向上取整），但该画像下 "
+                    + "、".join(f"{slot}只有 {len(catalog[slot])} 道" for slot in thin)
+                    + "，凑不出满足上限的 7 天方案"
+                )
+            else:
+                cause = (
+                    f"「同菜 ≤ {MAX_USE} 次/周」下每个坑位的候选数都够"
+                    f"（各 ≥ {need_per_slot} 道），但该画像的日菜单池（{len(pool)} 份）"
+                    "里组不出完全满足上限的 7 天方案"
+                )
             relaxations.append(
                 {
                     "kind": "cap_relaxed",
                     "title": "同菜上限受候选数量限制",
                     "detail": (
-                        f"「同菜 ≤ {MAX_USE} 次/周」要求每个坑位至少有 {need_per_slot} 道不同菜"
-                        f"（{WEEK_DAYS} 天 ÷ {MAX_USE} 次向上取整），但该画像下 "
-                        + "、".join(f"{slot}只有 {len(catalog[slot])} 道" for slot in thin)
-                        + f"，凑不出满足上限的 7 天方案；已按最小重复给出方案"
+                        cause
+                        + f"；已按最小重复给出方案"
                         f"（一周 {distinct} 道不同菜，同菜最多 {stats.max_uses} 次）。"
                     ),
                     "max_dish_uses": stats.max_uses,

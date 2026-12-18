@@ -173,10 +173,18 @@ python experiments/hallucination.py --refresh              # 忽略缓存强制�
 | `mcts_week.csv` / `mcts_week_no_llm.csv` | MCTS 开启 / 关闭语义先验的逐日结果 |
 | `ga_week.csv` / `ga_week_no_llm.csv` | GA 开启 / 关闭语义先验的逐日结果 |
 | `llm_ablation.txt` | 上述四种组合的并排对比、逐项差异与菜单差异，附复现命令 |
-| `calibration_demo.txt` | 5 条反馈校准前后的一周菜单差异 |
+| `calibration_demo.txt` | 5 条反馈校准前后的一周菜单差异（`python src/search/calibrate.py --demo`） |
 | `hallucination.csv` / `hallucination_report.txt` | 数值幻觉实验逐条结果与汇总表（A 纯模型 / B 检索增强 / C 表内查询） |
+| `app_report.txt` | 系统层自测记录：/health、三类画像的 /plan、/explain、统一错误结构、首页元素与零外链（本地输出，不入库，可用下方命令一键复现） |
 
-`results/ga_report.txt`（GA 三方对比报告）与 `results/app_report.txt`（系统层自测记录）是本地运行输出，不入库。
+`results/ga_report.txt`（GA 三方对比报告）是本地运行输出，不入库。
+
+系统层自测可一键重放，报告里每个数字都取自当次 HTTP 响应：
+
+```bash
+uvicorn src.app.main:app --port 8011          # 另开一个终端
+python experiments/app_selftest.py --base http://127.0.0.1:8011 --out results/app_report.txt
+```
 
 ## 开发环境
 
