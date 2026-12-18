@@ -110,6 +110,27 @@ python src/search/calibrate.py --demo --no-plan   # 只看权重变化
 大模型配置从 `.env` 读取（`LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_TEMPERATURE` / `LLM_TIMEOUT`）；
 `.env` 只保留在本地并被 gitignore，未配置 key 时语义先验自动降级为中性分。
 
+## 数值幻觉实验（量化「不查表」的代价）
+
+`experiments/hallucination.py` 量化「营养数值只来自数据表」这一设计到底挡住了多少误差：
+从有真值的 (菜品 × 营养素) 单元格里按固定种子分层抽 N 条（默认 100，覆盖能量/蛋白/钠/钙/铁/纤维），
+对同一条样本比较三种条件——**A 纯模型**（只给菜名与份数，直接问每人份含量）、
+**B 检索增强**（再给每人份配料与克数，但不给任何营养数值）、**C 表内查询**（直接取真值，零误差下界）。
+指标含解析成功/失败、拒绝/区间/答非所问比例、相对误差中位数与 P90/最大、±5%/±10%/±30% 内比例、
+严重错误（>50%）比例、系统性偏差方向，并按营养素分组；结果写 `results/hallucination.csv`（逐条）
+与 `results/hallucination_report.txt`（汇总表 + 复现命令 + 单次成本）。
+
+```bash
+python experiments/hallucination.py                        # 默认 N=100、seed=20261218
+python experiments/hallucination.py --n 30 --seed 7        # 小样本
+python experiments/hallucination.py --dump-prompts         # 只看提示词，不调用模型
+python experiments/hallucination.py --refresh              # 忽略缓存强制重跑
+```
+
+结果按「提示词版本 + 模型 + 温度 + 条件 + 菜品 + 营养素」缓存在 `.cache/hallucination.json`，
+重复运行不再付费（报告会区分「本次新调用」与「缓存命中」）；成本按 `.env` 的
+`LLM_PRICE_INPUT_PER_M` / `LLM_PRICE_OUTPUT_PER_M`（元/百万 token，默认 2.0 / 8.0）估算。
+
 ## 实验产物（results/）
 
 | 文件 | 说明 |
@@ -119,6 +140,7 @@ python src/search/calibrate.py --demo --no-plan   # 只看权重变化
 | `ga_week.csv` / `ga_week_no_llm.csv` | GA 开启 / 关闭语义先验的逐日结果 |
 | `llm_ablation.txt` | 上述四种组合的并排对比、逐项差异与菜单差异，附复现命令 |
 | `calibration_demo.txt` | 5 条反馈校准前后的一周菜单差异 |
+| `hallucination.csv` / `hallucination_report.txt` | 数值幻觉实验逐条结果与汇总表（A 纯模型 / B 检索增强 / C 表内查询） |
 
 `results/ga_report.txt`（GA 三方对比报告）与 `results/app_report.txt`（系统层自测记录）是本地运行输出，不入库。
 

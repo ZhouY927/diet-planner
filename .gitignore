@@ -19,9 +19,10 @@ results/*
 !results/.gitkeep
 # 实验结果 CSV 入库：基线/MCTS 的逐日指标需要与代码一起复现
 !results/*.csv
-# 语义先验消融与偏好校准的演示输出也需要入库（便于对照论文里的数字）
+# 语义先验消融、偏好校准与数值幻觉的演示输出也需要入库（便于对照论文里的数字）
 !results/llm_ablation.txt
 !results/calibration_demo.txt
+!results/hallucination_report.txt
 *.pdf
 *.mp4
 *.pth
